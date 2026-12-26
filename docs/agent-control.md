@@ -419,7 +419,7 @@ Example road record (input `road.place` with `{"points":[[0,0],[100,0]]}` and th
   `render.measure` under xvfb with the real GL renderer.
 - In P0.2 the measured frame contains the batched road/block layer (§9); the demo-state
   measurement (`draw_calls <= 50`, `frame_p95_ms <= 400` in the gate) and the real
-  measured numbers are to be recorded in `docs/perf.md` (P0.2 performance section).
+  measured numbers are recorded in `docs/perf.md` (P0.2 performance section).
 
 ### `bench.rebuild`
 
@@ -636,7 +636,7 @@ P0.1:
   `save`, the recomputed values equal the saved ones, so `save → load → dump` is
   byte-identical.
 - An empty-world P0.1 save was ~300–400 bytes; the P0.2 demo save size and round-trip
-  evidence are to be recorded in `docs/perf.md` (P0.2 performance section). The requirement is ≤ 100 000 bytes (the P0.2
+  evidence are recorded in `docs/perf.md` (P0.2 performance section). The requirement is ≤ 100 000 bytes (the P0.2
   demo gate CHECK 16 enforces ≤ 100 000 bytes; the P0.1-style CHECK 6 enforces ≤ 102 400).
 - `save` → `load` → `dump` in a new process is **byte-identical** (as long as
   `render.measure` did not run; `load` leaves `render_stats` at defaults zeros/null).
@@ -777,7 +777,7 @@ centre; width 27.6 m / 17.5 m):
   0°, 30°, 60° and 75°;
 - `blocks_value` cost: ≈ **0.9–2.6 ms** per dump on the demo network in a release build
   — a local CT measurement only, **not** the pve perf number (the gate/perf numbers are
-  to be recorded in `docs/perf.md`, P0.2 performance section).
+  recorded in `docs/perf.md`, P0.2 performance section).
 
 **What affects blocks:** only the road centrelines (`geometry`) and `width_m` (which is
 derived from lanes + sidewalk + reserve). Changing a road's `level`, `material`, tree
