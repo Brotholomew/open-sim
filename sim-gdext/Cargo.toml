@@ -1,0 +1,12 @@
+[package]
+name = "sim-gdext"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "sim_gdext"
+crate-type = ["cdylib"]
+
+[dependencies]
+godot = "0.5"
+sim-core = { path = "../sim-core" }
