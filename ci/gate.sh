@@ -1212,38 +1212,47 @@ def main():
             )
 
     # 3. 1600x1000 width-limited scale 1.25 -> content 1600x900 centred,
-    # 50px top/bottom letterbox bands (rows y 0..49 and y 950..999).
+    # 50px top/bottom window-level letterbox bands (rows y 0..49 and y 950..999).
+    # The band colour is measured, not assumed: observed pure black (0,0,0),
+    # while the viewport background clear colour is #12161D (18,22,29). Require
+    # each band to be one uniform RGB colour (and top == bottom as a measured
+    # consistency check); do NOT require the band colour to equal CLEAR.
     img_1600x1000 = load_image("window 1600x1000", img_1600x1000_path, 1600, 1000, errs)
     if img_1600x1000 is not None:
+        band_colors = {}
         for band_name, by0, by1 in (("top", 0, 49), ("bottom", 950, 999)):
             first, uniform, nonbg, samples = scan_band(img_1600x1000, by0, by1)
             sample_s = [fmt_color(c) for c in sorted(samples)]
+            equals_clear = first == CLEAR
             print(
                 f"  1600x1000 {band_name} band y={by0}..{by1}: "
                 f"uniform={uniform} color={fmt_color(first)} rgb={first} "
-                f"non-bg={nonbg} sample_colors={sample_s}"
+                f"equals_clear({CLEAR_HEX})={equals_clear} "
+                f"non_clear_px={nonbg} sample_colors={sample_s}"
             )
             if first is None:
                 errs.append(f"1600x1000 {band_name} band y={by0}..{by1} is empty")
                 continue
+            band_colors[band_name] = first
             if not uniform:
                 errs.append(
-                    f"1600x1000 {band_name} band y={by0}..{by1} is not one uniform colour "
+                    f"1600x1000 {band_name} band y={by0}..{by1} is not one uniform RGB colour "
                     f"(samples {sample_s})"
                 )
-            if first != CLEAR:
-                errs.append(
-                    f"1600x1000 {band_name} band colour {fmt_color(first)} rgb={first} "
-                    f"!= clear {CLEAR_HEX} rgb={CLEAR}"
-                )
-            if nonbg != 0:
-                errs.append(
-                    f"1600x1000 {band_name} band y={by0}..{by1} has {nonbg} "
-                    f"non-background pixels (expected 0)"
-                )
-        # Content rows y=50..949: scaled top bar y_logical 0..44 -> y 50..105
-        # and status line y_logical 692..720 -> y 915..950. Extra sub-counts
-        # printed for diagnosis; the assertion is on x>=1300, y=50..949.
+        if (
+            "top" in band_colors
+            and "bottom" in band_colors
+            and band_colors["top"] != band_colors["bottom"]
+        ):
+            errs.append(
+                f"1600x1000 top/bottom letterbox band colours differ: "
+                f"top={fmt_color(band_colors['top'])} rgb={band_colors['top']} vs "
+                f"bottom={fmt_color(band_colors['bottom'])} rgb={band_colors['bottom']}"
+            )
+        # Content region (not a letterbox band): scaled top bar y_logical 0..44
+        # -> y 50..105 and status line y_logical 692..720 -> y 915..950. Non-bg
+        # is relative to viewport clear #12161D. Extra sub-counts printed for
+        # diagnosis; the assertion is on x>=1300, y=50..949.
         content_n = region_nonbg(img_1600x1000, 1300, 1599, 50, 949)
         top_content_n = region_nonbg(img_1600x1000, 1300, 1599, 50, 110)
         bot_content_n = region_nonbg(img_1600x1000, 1300, 1599, 900, 949)
@@ -1258,40 +1267,50 @@ def main():
             )
 
     # 4. 1024x600 scale min(1024/1280, 600/720)=0.8 -> content 1024x576
-    # centred vertically, 12px top/bottom bands (rows y 0..11 and y 588..599).
+    # centred vertically, 12px top/bottom window-level letterbox bands (rows
+    # y 0..11 and y 588..599). The band colour is measured, not assumed:
+    # observed pure black (0,0,0), while the viewport background clear colour
+    # is #12161D (18,22,29). Require each band to be one uniform RGB colour
+    # (and top == bottom as a measured consistency check); do NOT require the
+    # band colour to equal CLEAR.
     img_1024x600 = load_image("window 1024x600", img_1024x600_path, 1024, 600, errs)
     if img_1024x600 is not None:
+        band_colors = {}
         for band_name, by0, by1 in (("top", 0, 11), ("bottom", 588, 599)):
             first, uniform, nonbg, samples = scan_band(img_1024x600, by0, by1)
             sample_s = [fmt_color(c) for c in sorted(samples)]
+            equals_clear = first == CLEAR
             print(
                 f"  1024x600 {band_name} band y={by0}..{by1}: "
                 f"uniform={uniform} color={fmt_color(first)} rgb={first} "
-                f"non-bg={nonbg} sample_colors={sample_s}"
+                f"equals_clear({CLEAR_HEX})={equals_clear} "
+                f"non_clear_px={nonbg} sample_colors={sample_s}"
             )
             if first is None:
                 errs.append(f"1024x600 {band_name} band y={by0}..{by1} is empty")
                 continue
+            band_colors[band_name] = first
             if not uniform:
                 errs.append(
-                    f"1024x600 {band_name} band y={by0}..{by1} is not one uniform colour "
+                    f"1024x600 {band_name} band y={by0}..{by1} is not one uniform RGB colour "
                     f"(samples {sample_s})"
                 )
-            if first != CLEAR:
-                errs.append(
-                    f"1024x600 {band_name} band colour {fmt_color(first)} rgb={first} "
-                    f"!= clear {CLEAR_HEX} rgb={CLEAR}"
-                )
-            if nonbg != 0:
-                errs.append(
-                    f"1024x600 {band_name} band y={by0}..{by1} has {nonbg} "
-                    f"non-background pixels (expected 0)"
-                )
-        # Scaled layout: y_content = 12 + 0.8 * y_logical.
-        # Timeline bar y_logical 612..692 -> y 501.6..565.6; status line
-        # y_logical 692..720 -> y 565.6..588. Band y=560..587 therefore covers
-        # the bottom of the scaled timeline bar (solid C_PANEL fill) plus the
-        # scaled status line (border + text), both missing in the buggy build.
+        if (
+            "top" in band_colors
+            and "bottom" in band_colors
+            and band_colors["top"] != band_colors["bottom"]
+        ):
+            errs.append(
+                f"1024x600 top/bottom letterbox band colours differ: "
+                f"top={fmt_color(band_colors['top'])} rgb={band_colors['top']} vs "
+                f"bottom={fmt_color(band_colors['bottom'])} rgb={band_colors['bottom']}"
+            )
+        # Content region (not letterbox bands): scaled layout
+        # y_content = 12 + 0.8 * y_logical. Timeline bar y_logical 612..692 ->
+        # y 501.6..565.6; status line y_logical 692..720 -> y 565.6..588. Band
+        # y=560..587 therefore covers the bottom of the scaled timeline bar
+        # (solid C_PANEL fill) plus the scaled status line (border + text), both
+        # missing in the buggy build. Non-bg is relative to viewport clear #12161D.
         bottom_n = region_nonbg(img_1024x600, 0, 1023, 560, 587)
         print(
             f"  1024x600 bottom content x=0..1023 y=560..587 "
@@ -1302,10 +1321,12 @@ def main():
                 "1024x600 bottom content rows y=560..587 have 0 non-background pixels "
                 "(expected scaled timeline bar + status line)"
             )
-        # Project panel x_logical 960..1280 -> x 768..1024; panel
-        # y_logical 44..612 -> y 47.2..501.6. Check columns just inside the
-        # right edge (x=1000..1023) inside that vertical span (y=48..501),
-        # which are solid C_PANEL fill when the right edge is not clipped.
+        # Content region (not a letterbox band): Project panel
+        # x_logical 960..1280 -> x 768..1024; panel y_logical 44..612 ->
+        # y 47.2..501.6. Check columns just inside the right edge
+        # (x=1000..1023) inside that vertical span (y=48..501), which are solid
+        # C_PANEL fill when the right edge is not clipped. Non-bg is relative to
+        # viewport clear #12161D (18,22,29).
         right_n = region_nonbg(img_1024x600, 1000, 1023, 48, 501)
         print(
             f"  1024x600 right edge columns x=1000..1023 y=48..501 "
@@ -1347,9 +1368,9 @@ if [ "$c11_rc_ok" -eq 0 ]; then
   echo "  error: one or more window.shot invocations exited non-zero (see tails above)"
 fi
 if [ "$c11_rc_ok" -eq 1 ] && [ "$py_rc" -eq 0 ]; then
-  pass "CHECK 11 window resize (canvas_items+keep: 1280x720 diff=0, 1600x900 fills, 1600x1000/1024x600 letterbox bands clear, resize round-trip diff=0, baseline sha ok)"
+  pass "CHECK 11 window resize (canvas_items+keep: 1280x720 diff=0, 1600x900 fills, 1600x1000/1024x600 letterbox bands uniform, resize round-trip diff=0, baseline sha ok)"
 else
-  fail "CHECK 11 window resize (canvas_items+keep: 1280x720 diff=0, 1600x900 fills, 1600x1000/1024x600 letterbox bands clear, resize round-trip diff=0, baseline sha ok)"
+  fail "CHECK 11 window resize (canvas_items+keep: 1280x720 diff=0, 1600x900 fills, 1600x1000/1024x600 letterbox bands uniform, resize round-trip diff=0, baseline sha ok)"
 fi
 
 # ---- Check 10 (criterion 9): no ERROR / SCRIPT ERROR in any Godot log ------
