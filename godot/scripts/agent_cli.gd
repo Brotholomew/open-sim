@@ -1,7 +1,7 @@
 extends Node
 ## Agent CLI: handles arguments after `--`, processed left to right, then quits.
-##   run <script.json> | dump <out.json> | shot <out.png> |
-##   save <path> | load <path> | seed <n>
+##   input.selftest <out.json> | run <script.json> | dump <out.json> |
+##   shot <out.png> | save <path> | load <path> | seed <n>
 ## With no user args it does nothing so the interactive shell stays up.
 ## On failure it prints a plain message to stderr and quits with code 1 without
 ## processing further arguments.
@@ -37,6 +37,21 @@ func _process_args(args: PackedStringArray) -> void:
 		var op: String = args[i]
 		i += 1
 		match op:
+			"input.selftest":
+				if i >= args.size():
+					_fail("input.selftest: missing output path")
+					return
+				var selftest_path: String = str(Dispatcher.resolve_path(args[i]))
+				i += 1
+				if not _ensure_parent_dir(selftest_path, "input.selftest"):
+					return
+				var st: Dictionary = await _run_input_selftest(selftest_path)
+				if not bool(st.get("write_ok", false)):
+					return
+				var failed_names: PackedStringArray = st.get("failed", PackedStringArray())
+				if failed_names.size() > 0:
+					_fail("input.selftest failed: %s" % ", ".join(failed_names))
+					return
 			"run":
 				if i >= args.size():
 					_fail("run: missing script path")
@@ -141,3 +156,283 @@ func _process_args(args: PackedStringArray) -> void:
 				_fail("unknown op: %s" % op)
 				return
 	get_tree().quit(0)
+
+
+func _near(a: float, b: float, tol: float = 1e-3) -> bool:
+	return absf(a - b) <= tol
+
+
+func _camera_from_view(v: Dictionary) -> Dictionary:
+	var c = v.get("camera", null)
+	if typeof(c) == TYPE_DICTIONARY:
+		return c
+	return {}
+
+
+func _mouse_button_event(pos: Vector2, button: int, pressed: bool, mask: int = 0) -> InputEventMouseButton:
+	var ev := InputEventMouseButton.new()
+	ev.position = pos
+	ev.global_position = pos
+	ev.button_index = button
+	ev.pressed = pressed
+	ev.button_mask = mask
+	return ev
+
+
+func _mouse_motion_event(pos: Vector2, rel: Vector2, mask: int) -> InputEventMouseMotion:
+	var ev := InputEventMouseMotion.new()
+	ev.position = pos
+	ev.global_position = pos
+	ev.relative = rel
+	ev.button_mask = mask
+	return ev
+
+
+func _key_event(key: int, pressed: bool, unicode: int = 0) -> InputEventKey:
+	var ev := InputEventKey.new()
+	ev.pressed = pressed
+	ev.keycode = key
+	ev.physical_keycode = key
+	ev.echo = false
+	if unicode != 0:
+		ev.unicode = unicode
+	return ev
+
+
+func _inject(ev: InputEvent) -> void:
+	Input.parse_input_event(ev)
+	await get_tree().process_frame
+	await get_tree().process_frame
+
+
+func _write_evidence(out_path: String, data: Dictionary) -> bool:
+	var text: String = JSON.stringify(data, "  ") + "\n"
+	var f: FileAccess = FileAccess.open(out_path, FileAccess.WRITE)
+	if f == null:
+		_fail("input.selftest: cannot write %s (error %d)" % [out_path, FileAccess.get_open_error()])
+		return false
+	f.store_string(text)
+	var werr: int = int(f.get_error())
+	f.close()
+	if werr != OK:
+		_fail("input.selftest: write failed for %s (error %d)" % [out_path, werr])
+		return false
+	return true
+
+
+func _run_input_selftest(out_path: String) -> Dictionary:
+	Dispatcher.new_world(1)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	Dispatcher.view()
+	var before: Dictionary = Dispatcher.view()
+	var before_dump = JSON.parse_string(Dispatcher.dump_json())
+	var checks: Array = []
+	var map_pos := Vector2(500.0, 300.0)
+
+	# 1. RMB orbit: drag right 40 px and down 20 px -> yaw +10, pitch -5.
+	await _inject(_mouse_button_event(map_pos, MOUSE_BUTTON_RIGHT, true, MOUSE_BUTTON_MASK_RIGHT))
+	await _inject(_mouse_motion_event(Vector2(540.0, 320.0), Vector2(40.0, 20.0), MOUSE_BUTTON_MASK_RIGHT))
+	await _inject(_mouse_button_event(Vector2(540.0, 320.0), MOUSE_BUTTON_RIGHT, false, 0))
+	var cam1: Dictionary = _camera_from_view(Dispatcher.view())
+	var orbit_yaw: float = float(cam1.get("yaw", 0.0))
+	var orbit_pitch: float = float(cam1.get("pitch", 0.0))
+	var orbit_tx: float = float(cam1.get("target_x", 0.0))
+	var orbit_tz: float = float(cam1.get("target_z", 0.0))
+	var orbit_dist: float = float(cam1.get("distance", 0.0))
+	var orbit_ok: bool = _near(orbit_yaw, 45.0) and _near(orbit_pitch, 50.0) and _near(orbit_tx, 0.0) and _near(orbit_tz, 0.0) and _near(orbit_dist, 240.0)
+	checks.append({
+		"name": "rmb_orbit",
+		"pass": orbit_ok,
+		"expected": {"yaw": 45.0, "pitch": 50.0},
+		"actual": {"yaw": orbit_yaw, "pitch": orbit_pitch},
+	})
+
+	# 2. MMB pan: same formula as chrome.gd with the current camera.
+	var prev_tx: float = float(cam1.get("target_x", 0.0))
+	var prev_tz: float = float(cam1.get("target_z", 0.0))
+	var pan_yaw: float = float(cam1.get("yaw", 35.0))
+	var pan_dist: float = float(cam1.get("distance", 240.0))
+	var pan_yaw_r: float = deg_to_rad(pan_yaw)
+	var right := Vector3(cos(pan_yaw_r), 0.0, -sin(pan_yaw_r))
+	var fwd := Vector3(sin(pan_yaw_r), 0.0, cos(pan_yaw_r))
+	var scale_m: float = 0.5 * pan_dist / 240.0
+	var rel_pan := Vector2(30.0, -15.0)
+	var dx_world: float = -(rel_pan.x * right.x + rel_pan.y * fwd.x) * scale_m
+	var dz_world: float = -(rel_pan.x * right.z + rel_pan.y * fwd.z) * scale_m
+	var exp_pan_x: float = prev_tx + dx_world
+	var exp_pan_z: float = prev_tz + dz_world
+	await _inject(_mouse_button_event(map_pos, MOUSE_BUTTON_MIDDLE, true, MOUSE_BUTTON_MASK_MIDDLE))
+	await _inject(_mouse_motion_event(Vector2(530.0, 285.0), rel_pan, MOUSE_BUTTON_MASK_MIDDLE))
+	await _inject(_mouse_button_event(Vector2(530.0, 285.0), MOUSE_BUTTON_MIDDLE, false, 0))
+	var cam2: Dictionary = _camera_from_view(Dispatcher.view())
+	var pan_tx: float = float(cam2.get("target_x", 0.0))
+	var pan_tz: float = float(cam2.get("target_z", 0.0))
+	var pan_moved: bool = exp_pan_x != prev_tx or exp_pan_z != prev_tz
+	var pan_ok: bool = pan_moved and _near(pan_tx, exp_pan_x) and _near(pan_tz, exp_pan_z)
+	checks.append({
+		"name": "mmb_pan",
+		"pass": pan_ok,
+		"expected": {"target_x": exp_pan_x, "target_z": exp_pan_z},
+		"actual": {"target_x": pan_tx, "target_z": pan_tz},
+	})
+
+	# 3. Wheel up zoom: distance * 0.9.
+	await _inject(_mouse_button_event(map_pos, MOUSE_BUTTON_WHEEL_UP, true, 0))
+	await _inject(_mouse_button_event(map_pos, MOUSE_BUTTON_WHEEL_UP, false, 0))
+	var cam3: Dictionary = _camera_from_view(Dispatcher.view())
+	var zoom_dist: float = float(cam3.get("distance", 0.0))
+	var exp_zoom: float = 240.0 * 0.9
+	var zoom_ok: bool = _near(zoom_dist, exp_zoom)
+	checks.append({
+		"name": "wheel_zoom",
+		"pass": zoom_ok,
+		"expected": {"distance": exp_zoom},
+		"actual": {"distance": zoom_dist},
+	})
+
+	# 4. Tool hotkeys: R, Z, P, E, X, V.
+	var tool_seq: Array = [
+		[KEY_R, "road"],
+		[KEY_Z, "zone"],
+		[KEY_P, "recreation"],
+		[KEY_E, "parcel"],
+		[KEY_X, "delete"],
+		[KEY_V, "select"],
+	]
+	var observed_tools: Array = []
+	var expected_tools: Array = []
+	var tools_ok: bool = true
+	for pair in tool_seq:
+		var tool_key: int = int(pair[0])
+		var want_tool: String = str(pair[1])
+		expected_tools.append(want_tool)
+		await _inject(_key_event(tool_key, true))
+		await _inject(_key_event(tool_key, false))
+		var observed_tool: String = str(Dispatcher.view().get("tool", ""))
+		observed_tools.append(observed_tool)
+		if observed_tool != want_tool:
+			tools_ok = false
+	checks.append({
+		"name": "tool_keys",
+		"pass": tools_ok,
+		"expected": expected_tools,
+		"actual": observed_tools,
+	})
+
+	# 5. Space toggles playing.
+	await _inject(_key_event(KEY_SPACE, true))
+	await _inject(_key_event(KEY_SPACE, false))
+	var play_first: bool = bool(Dispatcher.view().get("playing", false))
+	await _inject(_key_event(KEY_SPACE, true))
+	await _inject(_key_event(KEY_SPACE, false))
+	var play_second: bool = bool(Dispatcher.view().get("playing", false))
+	var space_ok: bool = play_first and not play_second
+	checks.append({
+		"name": "space_play_pause",
+		"pass": space_ok,
+		"expected": {"after_first": true, "after_second": false},
+		"actual": {"after_first": play_first, "after_second": play_second},
+	})
+
+	# 6. Escape clears selection via select.clear.
+	await _inject(_key_event(KEY_ESCAPE, true))
+	await _inject(_key_event(KEY_ESCAPE, false))
+	var v_esc: Dictionary = Dispatcher.view()
+	var esc_cmd: String = str(v_esc.get("last_cmd", ""))
+	var esc_sel = v_esc.get("selection", null)
+	var esc_ok: bool = esc_cmd == "select.clear" and esc_sel == null
+	checks.append({
+		"name": "esc_select_clear",
+		"pass": esc_ok,
+		"expected": {"last_cmd": "select.clear", "selection": null},
+		"actual": {"last_cmd": esc_cmd, "selection": esc_sel},
+	})
+
+	# Bonus: Up arrow pan with the current camera (chrome formula).
+	var cam_arrow_prev: Dictionary = _camera_from_view(Dispatcher.view())
+	var arrow_yaw: float = float(cam_arrow_prev.get("yaw", 35.0))
+	var arrow_dist: float = float(cam_arrow_prev.get("distance", 240.0))
+	var arrow_yaw_r: float = deg_to_rad(arrow_yaw)
+	var arrow_fwd := Vector2(-sin(arrow_yaw_r), -cos(arrow_yaw_r))
+	var arrow_step: float = 10.0 * arrow_dist / 240.0
+	var arrow_move: Vector2 = arrow_fwd * arrow_step
+	var exp_arrow_x: float = float(cam_arrow_prev.get("target_x", 0.0)) + arrow_move.x
+	var exp_arrow_z: float = float(cam_arrow_prev.get("target_z", 0.0)) + arrow_move.y
+	await _inject(_key_event(KEY_UP, true))
+	await _inject(_key_event(KEY_UP, false))
+	var cam_arrow: Dictionary = _camera_from_view(Dispatcher.view())
+	var arrow_x: float = float(cam_arrow.get("target_x", 0.0))
+	var arrow_z: float = float(cam_arrow.get("target_z", 0.0))
+	var arrow_ok: bool = _near(arrow_x, exp_arrow_x) and _near(arrow_z, exp_arrow_z)
+	checks.append({
+		"name": "arrow_pan",
+		"pass": arrow_ok,
+		"expected": {"target_x": exp_arrow_x, "target_z": exp_arrow_z},
+		"actual": {"target_x": arrow_x, "target_z": arrow_z},
+	})
+
+	# Bonus: Equal / Minus zoom.
+	var dist_prev_pm: float = float(_camera_from_view(Dispatcher.view()).get("distance", 240.0))
+	var exp_plus: float = clampf(dist_prev_pm * 0.9, 20.0, 2000.0)
+	await _inject(_key_event(KEY_EQUAL, true, 61))
+	await _inject(_key_event(KEY_EQUAL, false, 61))
+	var dist_plus: float = float(_camera_from_view(Dispatcher.view()).get("distance", 0.0))
+	var exp_minus: float = clampf(exp_plus * 1.1, 20.0, 2000.0)
+	await _inject(_key_event(KEY_MINUS, true, 45))
+	await _inject(_key_event(KEY_MINUS, false, 45))
+	var dist_minus: float = float(_camera_from_view(Dispatcher.view()).get("distance", 0.0))
+	var pm_ok: bool = _near(dist_plus, exp_plus) and _near(dist_minus, exp_minus)
+	checks.append({
+		"name": "plus_minus_zoom",
+		"pass": pm_ok,
+		"expected": {"after_plus": exp_plus, "after_minus": exp_minus},
+		"actual": {"after_plus": dist_plus, "after_minus": dist_minus},
+	})
+
+	# 7. Home resets the camera to defaults and sets last_cmd camera.set.
+	await _inject(_key_event(KEY_HOME, true))
+	await _inject(_key_event(KEY_HOME, false))
+	var v_home: Dictionary = Dispatcher.view()
+	var cam_home: Dictionary = _camera_from_view(v_home)
+	var exp_home := {
+		"target_x": 0.0,
+		"target_z": 0.0,
+		"distance": 240.0,
+		"yaw": 35.0,
+		"pitch": 55.0,
+	}
+	var act_home := {
+		"target_x": float(cam_home.get("target_x", 0.0)),
+		"target_z": float(cam_home.get("target_z", 0.0)),
+		"distance": float(cam_home.get("distance", 0.0)),
+		"yaw": float(cam_home.get("yaw", 0.0)),
+		"pitch": float(cam_home.get("pitch", 0.0)),
+	}
+	var home_cam_ok: bool = _near(float(act_home["target_x"]), 0.0, 1e-4) and _near(float(act_home["target_z"]), 0.0, 1e-4) and _near(float(act_home["distance"]), 240.0, 1e-4) and _near(float(act_home["yaw"]), 35.0, 1e-4) and _near(float(act_home["pitch"]), 55.0, 1e-4)
+	var home_ok: bool = home_cam_ok and str(v_home.get("last_cmd", "")) == "camera.set"
+	checks.append({
+		"name": "home_default_camera",
+		"pass": home_ok,
+		"expected": exp_home,
+		"actual": act_home,
+	})
+
+	var after: Dictionary = Dispatcher.view()
+	var after_dump = JSON.parse_string(Dispatcher.dump_json())
+	var failed: PackedStringArray = PackedStringArray()
+	for c in checks:
+		var item: Dictionary = c
+		if not bool(item.get("pass", false)):
+			failed.append(str(item.get("name", "unknown")))
+	var evidence: Dictionary = {
+		"ok": failed.is_empty(),
+		"before": before,
+		"after": after,
+		"before_dump": before_dump,
+		"after_dump": after_dump,
+		"checks": checks,
+	}
+	if not _write_evidence(out_path, evidence):
+		return {"write_ok": false, "failed": failed}
+	return {"write_ok": true, "failed": failed}

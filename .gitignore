@@ -5,6 +5,7 @@ agent/
 # build output
 target/
 .cargo-home/
+build/
 
 # godot
 godot/.godot/
@@ -14,3 +15,7 @@ godot/addons/sim_core/bin/
 # generated saves and transient city dumps
 out/city.osim
 out/city_*.json
+out/city_*.txt
+
+# transient gate screenshot (p0_1_state.json / p0_1_shell.png stay tracked)
+out/p0_1_view.png

@@ -20,10 +20,11 @@ $GODOT [--headless] --path godot -- <op> [arg] [<op> [arg] ...]
 - Paths given to CLI operations and to `save`/`load` resolve against the **repo root**
   (the parent directory of `godot/`), regardless of the process working directory.
   Absolute paths are used as given.
-- `--headless` is for `run`/`dump`/`save`/`load`/`seed`. `shot` and `render.measure`
-  need a real rendered frame: run them windowed under xvfb
+- `--headless` is for `run`/`dump`/`save`/`load`/`seed`. `shot`, `render.measure` and
+  `input.selftest` need a real windowed session: run them windowed under xvfb
   (`xvfb-run -a -s "-screen 0 1280x720x24" ... --path godot ...`). Under `--headless`,
-  Godot's `RenderingServer` reports zero rendering info, which is expected.
+  Godot's `RenderingServer` reports zero rendering info and `Input.parse_input_event`
+  never reaches a real window, which is expected.
 - Per rule 8 of the card, the Godot log of every scripted run must contain no `ERROR` /
   `SCRIPT ERROR` line.
 
@@ -39,21 +40,27 @@ xvfb-run -a -s "-screen 0 1280x720x24" $GODOT --path godot -- shot out/p0_1_shel
 # scripted run and shot under xvfb
 xvfb-run -a -s "-screen 0 1280x720x24" $GODOT --path godot -- \
   run scripts/p0_1_camera.json shot out/p0_1_view.png
+
+# windowed input self-test (synthesized InputEvents through the real chrome)
+xvfb-run -a -s "-screen 0 1280x720x24" $GODOT --path godot -- \
+  input.selftest out/p0_1_input_selftest.json
 ```
 
 ### CLI operations
 
 | Op | Argument | Effect |
 |---|---|---|
-| `run` | `<script.json>` | Reads a JSON array of command objects and dispatches them in order. Stops at the first failure, prints the error to stderr, exits non-zero. |
+| `run` | `<script.json>` | Reads a JSON array of command objects and dispatches them in order. Stops at the first failure, prints the error to stderr, exits non-zero. Script-file errors are `io_error` (cannot open) or `bad_script` (not a JSON array, step not an object, missing/non-string `cmd`, `args` not an object). |
 | `dump` | `<out.json>` | Writes the canonical dump (`SimCore.dump_json` with the current `render_stats`) to the path (creates/overwrites). |
 | `shot` | `<out.png>` | Waits for a rendered frame and writes a 1280×720 PNG (viewport capture after `RenderingServer.frame_post_draw`). Needs a real display — use xvfb, not `--headless`. |
 | `save` | `<path>` | Dispatches `{"cmd":"save","path":"<path>"}` (relative to repo root). |
 | `load` | `<path>` | Dispatches `{"cmd":"load","path":"<path>"}` (relative to repo root). |
-| `seed` | `<n>` | Sets the seed to integer `n` (dispatched as `world.set_seed`; state other than `seed` is preserved). |
+| `seed` | `<n>` | Calls `Dispatcher.new_world(n)` (not a core command): resets the simulation to a fresh world with seed `n` — initial date `2026-01-01`, day 0, paused, speed 1, tool `select`, `unlimited` budget, empty arrays — clears the undo/redo stacks and discards `render_stats`; `last_cmd` resets to `select`. |
+| `input.selftest` | `<out.json>` | Windowed-only interactive self-test: synthesizes mouse/keyboard `InputEvent`s, feeds them through `Input.parse_input_event` into the real chrome `_gui_input` / `_input`, checks the input paths, resets state and writes the evidence JSON described in §11. Needs xvfb, not `--headless`. |
 
 Unknown operations, missing arguments and non-integer seed values are CLI failures
-(stderr + non-zero exit). `dump`, `shot`, `save`, `load` each consume exactly one argument.
+(stderr + non-zero exit). `dump`, `shot`, `save`, `load`, `input.selftest` each consume
+exactly one argument; `run` and `seed` each consume exactly one.
 
 ## 2. Script files
 
@@ -71,6 +78,10 @@ A script is a JSON **array** of command objects executed in order:
 - An empty array is a valid no-op.
 - The first failing command stops the whole script: the error is printed to stderr and
   the CLI exits non-zero; commands after the failure are not executed.
+- Script-file errors happen before any command runs and are also reported on stderr with a
+  non-zero exit: `io_error` if the script file cannot be opened; `bad_script` if the file
+  is not a JSON array, a step is not an object, a step has no string `cmd`, or a step's
+  `args` is present but not an object.
 - `Dispatcher` also accepts a nested `"args": {...}` object and flattens it into the
   command object, but scripts should use the flat form.
 - Each command runs through `SimCore.dispatch(cmd_json)`, which returns a canonical reply
@@ -135,10 +146,10 @@ day 789 → `2028-02-29`).
 | `undo` | none | `{"undone": bool, "undo": n_undo_left, "redo": n_redo_left}` | Pops the undo stack and pushes current state to redo. Empty stack is a successful no-op (`undone: false`). Not itself recorded on the undo stack. |
 | `redo` | none | `{"redone": bool, "undo": n_undo_left, "redo": n_redo_left}` | Pops the redo stack and pushes current state to undo. Empty stack is a successful no-op (`redone: false`). |
 | `budget.get` | none | `{"mode": "unlimited"}` | Read-only; no state change; never recorded in undo history. |
-| `save` | `{"path"?: string}` — default `out/city.osim` | `{"bytes": N, "path": "<path>"}` | Writes canonical `.osim` (see §6). `bad_args` for empty/non-string path; `io_error` on write failure. Not recorded in undo history (history stacks untouched). |
-| `load` | `{"path"?: string}` — default `out/city.osim` | `{"path": "<path>"}` | Reads and validates `.osim`, replaces state, clears undo and redo stacks. `bad_args` for empty/non-string path; `io_error` on read failure; `bad_format` for malformed/invalid content; `bad_version` for an unsupported integer version. Not recorded as an undo step. |
-| `render.measure` | `{"frames"?: int 1..100000}` — default `30` | `{"frames": N}` (core validation); the Godot Dispatcher performs the sampling and fills `render_stats` | `bad_args` if `frames` is present and not an integer in `1..=100000`. Measurement only, no undo-history entry; see §4. |
-| `project.create` | `{"name"?: string}` | — | **Not available in P0.1**: the Dispatcher returns `{"ok":false,"cmd":"project.create","error":"not_available_in_p0_1","message":...}` and does not change state. Used by the New project button. |
+| `save` | `{"path"?: string}` — default `out/city.osim` | `{"bytes": N, "path": "<absolute path>"}` | Writes canonical `.osim` (see §6). The Dispatcher resolves a relative path against the repo root, so `result.path` is the **absolute** resolved path (e.g. `/srv/shared/workspaces/open-sim/out/city.osim`). `bad_args` for empty/non-string path; `io_error` on write failure. Not recorded in undo history (history stacks untouched). |
+| `load` | `{"path"?: string}` — default `out/city.osim` | `{"path": "<absolute path>"}` | Reads and validates `.osim`, replaces state, clears undo and redo stacks. `result.path` is the **absolute** resolved path (Dispatcher resolves relative paths against the repo root). `bad_args` for empty/non-string path; `io_error` on read failure; `bad_format` for malformed/invalid content; `bad_version` for an unsupported integer version. Not recorded as an undo step. |
+| `render.measure` | `{"frames"?: int 1..100000}` — default `30` | `{"frames": N, "draw_calls": int, "primitives": int, "instances": 4096, "frame_p95_ms": number}` (core validates `frames`; the Godot Dispatcher performs the sampling and fills `render_stats` and the reply) | `bad_args` if `frames` is present and not an integer in `1..=100000`. Measurement only, no undo-history entry; see §5. |
+| `project.create` | `{"name"?: string}` | — | **Not available in P0.1**: the Dispatcher returns `{"ok":false,"cmd":"project.create","error":"not_available_in_p0_1","message":...}` and does not change state (the `last_cmd` view field still becomes `project.create`). Used by the New project button. |
 | any other command | — | — | Error `unknown_cmd` (e.g. `{"cmd":"nope"}`), no state change. |
 
 Argument validation failures are reported as `bad_args`; malformed command JSON (invalid
@@ -160,16 +171,20 @@ unrecognised command names, including future-phase commands other than the
   commands), and `undo`/`redo` themselves.
 - `undo` restores the previous snapshot and moves the current one to the redo stack;
   `redo` restores it and moves current back to undo. An empty stack is a successful
-  no-op. `load` replaces state and clears both stacks. The CLI `seed <n>` dispatches
-  `world.set_seed` (recorded); only a fresh process / `run` with `world.set_seed` resets
-  history.
+  no-op. `load` replaces state and clears both stacks. The CLI `seed <n>` calls
+  `Dispatcher.new_world(n)`, which resets the whole core state to a fresh world with seed
+  `n` (initial values as in §6 except `seed`), clears both stacks and discards
+  `render_stats`; a fresh process / `run` with `world.set_seed` leaves other state intact
+  and records the seed change in history.
 - `save` and `load` do not appear in history; `render_stats` is never part of history.
 
 ## 5. Render measurement (`render.measure`)
 
 - **Dispatcher-level command** implemented in the Godot layer (not in pure `sim-core`):
   `sim-core` validates the arguments (`frames` default `30`, integer in `1..=100000`,
-  else `bad_args`) and returns `{"frames": N}`; the Godot Dispatcher does the sampling.
+  else `bad_args`) and the Godot Dispatcher does the sampling. The successful reply's
+  `result` includes `{"frames": N, "draw_calls": int, "primitives": int, "instances":
+  4096, "frame_p95_ms": number}`.
 - For `N = frames` consecutive rendered frames:
   - frame duration in ms per frame is measured with `Time.get_ticks_usec()` between
     successive frames;
@@ -277,49 +292,87 @@ also canonical sorted JSON (compact, sorted keys):
 - Versioning: P0.1 supports only `version 1`. A future format bumps both the top-level
   `version` and `state.version`; there is no migration in P0.1. On successful `load`, the
   loaded state replaces the current core state and both undo/redo stacks are cleared.
-- `save` result: `{"bytes": N, "path": "<path>"}`; `load` result: `{"path": "<path>"}`.
-  Empty/non-string paths are `bad_args`.
+- `save` result: `{"bytes": N, "path": "<absolute resolved path>"}`; `load` result:
+  `{"path": "<absolute resolved path>"}`. The Dispatcher resolves relative paths against
+  the repo root before dispatching, so `result.path` is always absolute. Empty/non-string
+  paths are `bad_args`.
 
 ## 9. Godot shell: chrome, controls, keybindings
 
 The project is 1280×720, renderer `gl_compatibility`, vsync off, main scene = shell.
 The 3D world is a dark-green ground plane `#1B2A22` built as one `MultiMeshInstance3D`
-(64×64 tiles = 4096 instances, per-instance colour for a faint grid) and an orbit
-`Camera3D` whose numbers come only from `sim-core` state pushed every frame. Chrome is
-custom-drawn with `_draw()` in a small number of Control nodes and hit-tested in
-rectangles (keeps draw calls ≤ 50). Every widget calls the same `Dispatcher`.
+(64×64 tiles of 50 m = 4096 instances, per-instance colour for a faint checkerboard grid)
+and an orbit `Camera3D` (fov 60°, near 0.5, far 10000) whose numbers come only from
+`sim-core` state pushed every frame. Chrome is custom-drawn with `_draw()` in a small
+number of Control nodes and hit-tested in rectangles (keeps draw calls ≤ 50). Every widget
+calls the same `Dispatcher`.
 
 ### Layout (1280×720, fixed)
 
-- **Top bar** y 0–44: left `open-sim` wordmark (accent `#FBB454`) + muted `no project`;
-  centre budget pill ~150×20 (fill `#0D3A28`, border `#2E9D64`, dot+text `#37D482`)
-  reading `budget: unlimited`; right four dark buttons ~52×24 `undo` `redo` `save` `menu`.
-- **Left tool rail** x 0–56, y 44–612: six 40×40 buttons at x=8, `V` (active =
-  fill `#FBB454` dark text) `R` `Z` `P` `E` `X` → tools `select` `road` `zone`
-  `recreation` `parcel` `delete`.
-- **Right Project panel** x 960–1280, y 44–612: `Project`, muted `no project open`,
-  `A project is the unit of change: roads, zones, parcels and recreation all belong to
-  it.`, accent button `New project`, all-caps `WHAT YOU CAN DO NOW`, rows
-  `camera — orbit / pan / zoom`, `tools — select only`, `projects — 0`, note box
-  `project.create (name) makes a draft project and makes it active.` (`New project`
-  dispatches `project.create`, which returns error `not_available_in_p0_1` and changes
-  nothing).
-- **Map viewport** x 56–960, y 44–612: the 3D world; centre round-cornered 300×64 dark
-  card `no project open` / `project.create (name) starts a draft project`; bottom-left
-  `50 m` scale bar (100 px at 1 px = 0.5 m); top-right north marker `N`.
-- **Timeline bar** y 612–692: `▶ play` / `‖ pause` (accent), `step +1 day`, `1×` `4×`
-  `8×` (active = accent), date readout `Day <day> · <date>`; right muted `0 projects`
-  and rail ticks `0 5 10 15 20 25 30`.
-- **Status line** y 692–720 (fill `#12161D`, 1 px top border `#2C3644`): left
+- **Top bar** y 0–44: left `open-sim` wordmark (accent `#FBB454`, x=14 baseline centered at
+  y=22.5) + muted `no project`; centre budget pill 150×20 at (565,12) (fill `#0D3A28`,
+  border `#2E9D64`, dot + text `#37D482`) reading `budget: unlimited`; right four dark
+  buttons 52×24 at x=1038/1098/1158/1218, y=10: `undo` `redo` `save` `menu`.
+- **Left tool rail** x 0–56, y 44–612: six 40×40 buttons at x=8, y = 56 + 48·i
+  (56, 104, 152, 200, 248, 296), labels `V` `R` `Z` `P` `E` `X` → tools `select` `road`
+  `zone` `recreation` `parcel` `delete`. Active button = fill `#FBB454` with dark text;
+  others fill `#12161D` with border `#2C3644`.
+- **Right Project panel** x 960–1280, y 44–612: `Project` (16 px), muted `no project
+  open`, wrapped paragraph `A project is the unit of change: roads, zones, parcels and
+  recreation all belong to it.`, accent button `New project` at (976,144,104,26), divider
+  at y=186, all-caps `WHAT YOU CAN DO NOW`, three **two-column** rows (labels at x=976,
+  values at x=1096): `camera` / `orbit / pan / zoom`, `tools` / `select only`, `projects`
+  / `0`, and note box (976,272,288,52) reading `project.create (name) makes a draft
+  project and makes it active.` (`New project` dispatches `project.create`, which returns
+  error `not_available_in_p0_1` and changes nothing).
+- **Map viewport** x 56–960, y 44–612 (904×568 SubViewport): the 3D world; centre
+  round-cornered 300×64 dark card at (358,296) `no project open` / `project.create (name)
+  starts a draft project`; bottom-left scale bar at x=68 (horizontal bar y=594..595.5 with
+  vertical end caps y=589..600) with 50 m span
+  `bar_w = clamp(50·568 / (2·distance·tan(30°)), 20, 120)` px (≈102.5 px at the default
+  distance 240 m; derived from the 60° vertical FOV and 568 px map height)
+  and the text `50 m` at (68, baseline 609); top-right north marker (triangle at
+  (935,50)/(929,62)/(941,62) and `N` centred at x=935, baseline 74).
+- **Timeline bar** y 612–692: play/pause button (12,628,72,28) accent, `step +1 day`
+  button (92,628,88,28), speed buttons 36×24 at x=192/232/272, y=630 labelled `1×` `4×`
+  `8×` (active = accent), date readout at x=330 `Day <day> · <date>`; muted `0 projects`
+  at x=790 (baseline 650); day rail: horizontal line y=646 from x=880, length 388 px for
+  days 0..30, ticks at y=642..650, tick labels `0 5 10 15 20 25 30` baseline 662, accent
+  current-day marker at the rail day position (bar y=636..654, cap triangle y=630..637).
+- **Status line** y 692–720 (fill `#12161D`, 1 px top border `#2C3644`): left (x=12,
+  baseline centred at y=706, 11 px)
   `x <target_x> m  z <target_z> m · zoom 1:<distance> · tool: <tool> · <n> roads · <n>
-  parcels · <n> projects · day <day> · <paused|playing>`; right `cmd: <last_cmd>`.
+  parcels · <n> projects · day <day> · <paused|playing>` where `<distance>` is
+  `int(round(distance))`; right (right-aligned at x=1268, same baseline) `cmd: <last_cmd>`.
   Initial left: `x 0.0 m  z 0.0 m · zoom 1:240 · tool: select · 0 roads · 0 parcels ·
   0 projects · day 0 · paused`, right: `cmd: select`. All values come from `view_json`
   (and counts from `view_json.counts`).
 
 Palette: bg `#12161D`, panels `#1A2029`, border `#2C3644`, text `#E6EDF3`, muted
-`#9FB0C0`, accent `#FBB454`, selection `#4C9AFF`, ok `#4CC38A`, map ground `#1B2A22`.
-1 px borders, 4–6 px radii, 11–14 px text; Godot's default font.
+`#9FB0C0`, accent `#FBB454`, selection `#4C9AFF`, ok `#4CC38A`, map ground `#1B2A22`,
+pill bg/border/text `#0D3A28`/`#2E9D64`/`#37D482`, popover backdrop `#05070A` at alpha
+0.62. 1 px borders, 4–6 px radii, 10–16 px text; Godot's default font.
+
+### Visual deviations / shell details
+
+- **Play/pause glyph:** drawn as geometry, not a font character — a right-pointing
+  triangle when paused, two vertical bars when playing (7 px wide, dark `#12161D`), plus
+  the text label `play` / `pause`.
+- **Play/pause & speed labels:** the text is centred next to the glyph; the label is the
+  word `play`/`pause` (no `▶`/`‖` unicode characters).
+- **Right Project panel** `WHAT YOU CAN DO NOW` rows are **two columns** (label at x=976,
+  value at x=1096) rather than a single dash-joined line.
+- **Budget popover** (display-only) includes a bottom caption at x=464 (centred on y=351,
+  10 px muted): `read-only · budget.get returns mode: "unlimited"`.
+- **World ground:** one MultiMeshInstance3D of 64×64 `PlaneMesh` tiles (50 m each, extent
+  ±1600 m); material is unshaded, `vertex_color_use_as_albedo`, cull disabled, albedo
+  `#1B2A22`; per-instance colour multipliers are `0.94` (even ix+iz) and `1.0` (odd) for
+  the faint checkerboard. The camera view is recomputed every frame from `view_json`.
+- **Timeline day rail:** line at y=646 (not the bottom of the bar); current-day accent
+  marker and ticks as in the layout above.
+- **Status line `cmd:`** (`last_cmd`) is updated on **every** dispatch, including rejected
+  commands, and is also pushed by `Dispatcher.view()` from `_last_cmd`; it is not part of
+  the pure `sim-core` view dump.
 
 ### Clickable controls (all dispatch through `Dispatcher`)
 
@@ -331,45 +384,71 @@ Palette: bg `#12161D`, panels `#1A2029`, border `#2C3644`, text `#E6EDF3`, muted
 | `1×` / `4×` / `8×` | `timeline.speed {"x": 1|4|8}` |
 | Top-bar `undo` / `redo` | `undo` / `redo` |
 | Top-bar `save` | `save` (default path `out/city.osim`) |
-| Top-bar `menu` | No-op (documented guess; no command/state change) |
+| Top-bar `menu` | No-op (dispatches nothing; no command/state change) |
 | Budget pill | Opens a display-only popover; reads `budget.get` (`{"mode":"unlimited"}`); no state change |
-| Popover `Close` | Closes the popover (no command) |
+| Popover `Close` | Closes the popover (no command); clicking outside also closes it |
 | `New project` | `project.create` → Dispatcher error `not_available_in_p0_1`; no state change |
 
 **Budget popover** (display-only): title `budget: unlimited`; body `Money is off for P0.
-Forecasts (cost, duration) are informational and never gate a command.`; divider; `NOT
-IN P0` plus the three bullets from the budget-strip wireframe; `Close` button. Opening,
-reading or closing it never changes state; the same information is readable via
-`budget.get`.
+Forecasts (cost, duration) are informational and never gate a command.`; divider at
+y=242; `NOT IN P0` plus the three bullets (`· no taxes, no loans, no funding programmes`,
+`· no cost gating on any command`, `· forecast fields stay on roads and projects (cost,
+duration)`); `Close` button (380,338,72,26); bottom caption `read-only · budget.get
+returns mode: "unlimited"`. Opening, reading or closing it never changes state; the same
+information is readable via `budget.get`. While the popover is open, map drags/wheel and
+clicks are swallowed; only `Close` or a click outside closes it (no command).
 
 ### Mouse gestures
 
 Each drag motion (and wheel/key event) dispatches a command through the Dispatcher, so
-gestures are undoable and visible in `last_cmd`.
+gestures are undoable and visible in `last_cmd`. Drag gestures start only on a button
+press inside `MAP_RECT` (56≤x<960, 44≤y<612) while the popover is closed; the drag ends
+on button release or when the corresponding button mask is no longer set in
+`InputEventMouseMotion.button_mask`. Zero `relative` motion is ignored.
 
-| Gesture | Command | Formula (sensible defaults; see report note) |
+Exact formulas (from `godot/scripts/chrome.gd`):
+
+| Gesture | Command | Formula |
 |---|---|---|
-| Right-mouse drag | `camera.orbit` | `yaw_delta = -dx_px * 0.3`, `pitch_delta = -dy_px * 0.3` degrees (dx/dy are event motion deltas in pixels; pitch then clamped to `[5, 89]`) |
-| Middle-mouse drag | `camera.pan` | `dx_m = -dx_px * distance * 0.0015`, `dz_m = -dy_px * distance * 0.0015` metres (scale with current camera distance; `camera.set`/zoom targets map at 240 m distance) |
+| Right-mouse drag | `camera.orbit` | `yaw_delta = rel.x * 0.25`, `pitch_delta = -rel.y * 0.25` degrees (`rel` = motion `relative` in px; dragging down lowers pitch; core clamps pitch to `[5, 89]`) |
+| Middle-mouse drag | `camera.pan` | With `yaw_r = deg_to_rad(yaw)`: `right = (cos yaw_r, 0, -sin yaw_r)`, `fwd = (sin yaw_r, 0, cos yaw_r)`, `scale = 0.5 * distance / 240.0` m/px; `dx = -(rel.x * right.x + rel.y * fwd.x) * scale`, `dz = -(rel.x * right.z + rel.y * fwd.z) * scale` (grab-the-world, screen-relative; scales with current distance) |
 | Mouse wheel up | `camera.zoom` | `distance = clamp(distance * 0.9, 20, 2000)` (zoom in) |
 | Mouse wheel down | `camera.zoom` | `distance = clamp(distance * 1.1, 20, 2000)` (zoom out) |
 | Left click on chrome | hit-tested button | dispatches that button's command (see table above) |
+
+Wheel events are only handled when pressed, inside `MAP_RECT`, and the popover is closed.
 
 There is no left-click map-object selection in P0.1 (nothing selectable; `camera.focus`,
 `select.set`, `select.area` error accordingly).
 
 ### Keyboard shortcuts
 
+Key events are handled in `_input`; only pressed (non-echo, except arrow-key repeat is
+allowed) `InputEventKey`s are used, and `ctrl`/`alt`/`meta` modified keys are ignored.
+
 | Key | Command |
 |---|---|
 | `V` / `R` / `Z` / `P` / `E` / `X` | `tool.set` `select` / `road` / `zone` / `recreation` / `parcel` / `delete` |
 | `Space` | Toggle play/pause: `timeline.play` if paused, `timeline.pause` if playing |
-| `Left` / `Right` | `camera.pan {"dx": -10.0 / +10.0, "dz": 0.0}` metres |
-| `Up` / `Down` | `camera.pan {"dx": 0.0, "dz": -10.0 / +10.0}` metres |
-| `+` (or `=`) | Zoom in: `camera.zoom` with `distance = clamp(distance * 0.9, 20, 2000)` |
-| `-` (or `_`) | Zoom out: `camera.zoom` with `distance = clamp(distance * 1.1, 20, 2000)` |
+| `Left` / `Right` / `Up` / `Down` | Screen-relative `camera.pan`: with `right = (cos yaw, -sin yaw)`, `fwd = (-sin yaw, -cos yaw)` as (x, z) vectors and `step = 10.0 * distance / 240.0` m — `Right = +right·step`, `Left = -right·step`, `Up = +fwd·step`, `Down = -fwd·step`; dispatch `camera.pan {"dx": move.x, "dz": move.y}` |
+| `+` (also `=` / keypad add / unicode 43 or 61) | Zoom in: `camera.zoom` with `distance = clamp(distance * 0.9, 20, 2000)` |
+| `-` (also `_` / keypad subtract / unicode 45 or 95) | Zoom out: `camera.zoom` with `distance = clamp(distance * 1.1, 20, 2000)` |
 | `Esc` | `select.clear` |
 | `Home` | Default camera: `camera.set {"target_x":0.0,"target_z":0.0,"distance":240.0,"yaw":35.0,"pitch":55.0}` |
+
+### CHECK 7 screenshot equality note
+
+`out/p0_1_shell.png` is the plain `shot` of the initial shell (`last_cmd` is `select`, so
+the status line right reads `cmd: select`). `out/p0_1_view.png` is produced after
+`scripts/p0_1_camera.json` runs `camera.set` (same initial camera values, but
+`last_cmd` changes to `camera.set`, so the status line right reads `cmd: camera.set`).
+Decoded pixel comparison: the two PNGs differ in exactly **411 pixels**, bounding box
+x 1180..1262, y 702..709 — all inside the status-line right `cmd:` text; the map viewport
+(56≤x<960, 44≤y<612) has **0 differing pixels** (same map view). Gate CHECK 7 accepts
+byte-identical PNGs, and when bytes differ it decodes both PNGs (stdlib-only PNG/zlib,
+RGBA8 type 6 or RGB8 type 2, 1280×720) and requires: 0 map-viewport diffs, every diff
+pixel in the status-line right area (y ≥ 692 and x ≥ 1100), and diff count > 0; otherwise
+it FAILs with the bbox.
 
 ## 10. Error codes summary
 
@@ -378,10 +457,55 @@ There is no left-click map-object selection in P0.1 (nothing selectable; `camera
 | `bad_args` | Invalid command JSON/shape, missing or wrong-typed argument, out-of-range value (e.g. `frames`, `days < 1`, negative `day`). |
 | `bad_format` | `.osim` save content malformed or schema-invalid (also used by save loader for bad camera/state fields). |
 | `bad_speed` | `timeline.speed` integer not in `{1, 4, 8}`. |
-| `io_error` | Save/load file read or write failed. |
+| `io_error` | Save/load file read or write failed; also CLI script file cannot be opened. |
+| `bad_script` | CLI script file is not a JSON array, a step is not an object, a step lacks a string `cmd`, or its `args` is not an object. |
 | `bad_version` | `.osim` integer version other than 1. |
 | `not_found` | `select.set` / `select.area` found nothing (always in P0.1). |
 | `no_selection` | `camera.focus` with nothing selectable (always in P0.1). |
 | `timeline_playing` | `timeline.step` attempted while `playing` is true. |
 | `unknown_cmd` | Unrecognised command name (e.g. `nope`). |
 | `not_available_in_p0_1` | `project.create` (special-cased by the Dispatcher; New project button). |
+
+## 11. Input self-test (`input.selftest`)
+
+```
+xvfb-run -a -s "-screen 0 1280x720x24" $GODOT --path godot -- input.selftest out/p0_1_input_selftest.json
+```
+
+- Requires a **windowed** run (xvfb, not `--headless`): it feeds synthesized
+  `InputEventMouseButton` / `InputEventMouseMotion` / `InputEventKey` events via Godot's
+  real `Input.parse_input_event` path through the chrome's real `_gui_input` / `_input`
+  handlers (the same path as real user input), not by calling Dispatcher directly.
+- The output path is resolved against the repo root (like `dump`/`shot`). Process exits 0
+  on success, non-zero (stderr) on failure.
+- Evidence JSON schema (single JSON object):
+
+```json
+{
+  "ok": true,
+  "before": { "...": "Dispatcher.view() dict before the checks" },
+  "after": { "...": "Dispatcher.view() dict after all checks and reset" },
+  "before_dump": { "...": "canonical dump object before the checks" },
+  "after_dump": { "...": "canonical dump object after all checks and reset" },
+  "checks": [
+    {"name": "rmb_orbit", "pass": true, "expected": {}, "actual": {}}
+  ]
+}
+```
+
+- `ok` is a boolean (true only if every check passed).
+- `before` / `after` are view dictionaries (fields as in §7 `view_json`, with `last_cmd`
+  including the Dispatcher's tracking); `before_dump` / `after_dump` are canonical dump
+  objects (§6).
+- `checks` is a non-empty array of objects `{name, pass, expected, actual}`; `pass` is a
+  boolean per check.
+- Required check names: `rmb_orbit`, `mmb_pan`, `wheel_zoom`, `tool_keys`,
+  `space_play_pause`, `esc_select_clear`, `home_default_camera`. Optional bonus checks
+  `arrow_pan` and `plus_minus_zoom` may also be present.
+- State after all checks is reset to: tool `"select"`, `playing: false`, default camera
+  `{"target_x": 0.0, "target_z": 0.0, "distance": 240.0, "yaw": 35.0, "pitch": 55.0}`,
+  seed `1`, day `0` (so `before` and `after` views/dumps both show these defaults; the
+  intermediate gesture effects are captured in each check's `expected`/`actual`).
+- Gate CHECK 9 runs this op under xvfb and validates `ok`, all checks passing, required
+  names present, dicts present, and the reset state (tool/playing/camera defaults within
+  1e-4, before_dump seed 1/day 0, after_dump camera defaults).
