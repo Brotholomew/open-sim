@@ -27,14 +27,16 @@ xvfb run. The `input.selftest` check is also windowed (xvfb) for the same reason
 
 ## Results
 
-Last measured gate run (pve, xvfb) — `out/city_measure_state.json`:
+Primary numbers below are from the **final clean-checkout gate run** on the **pve host**
+(xvfb/llvmpipe) — a pristine `git archive` copy of the committed tree in `/tmp`, fresh
+`build/` and API JSON, seeded `extension_list.cfg` — written to `out/city_measure_state.json`:
 
 | Metric | Value |
 |---|---|
 | draw_calls | 47 |
 | primitives | 14629 |
 | instances | 4096 |
-| frame_p95_ms | 24.72 |
+| frame_p95_ms | 21.81 |
 | renderer / GL info | `OpenGL API 4.5 (Core Profile) Mesa 25.0.7-2+deb13u1 - Compatibility - Using Device: Mesa - llvmpipe (LLVM 19.1.7, 256 bits)` |
 | resolution / vsync | 1280×720 / vsync off (driver warning harmless) |
 | frames sampled | 30 (p95 nearest-rank) |
@@ -42,14 +44,19 @@ Last measured gate run (pve, xvfb) — `out/city_measure_state.json`:
 Criterion: `draw_calls <= 50`; `frame_p95_ms` recorded (> 0); `instances == 4096`
 (`primitives >= 0`).
 
+Same clean-checkout gate run, other reported values: import `rc=0`, time 3.984 s; smoke CLI
+0.468 s / 0.486 s with equal output sha `e7894ee5...`.
+
 Notes:
 
 - `frame_p95_ms` is specific to the shared pve host and llvmpipe software rendering; expect
-  run-to-run variance with host load. Re-run the measurement before quoting numbers after a
-  material rendering or chrome change.
+  run-to-run variance with host load. Across pve gate/measurement runs we observed
+  `frame_p95_ms` in the range **18.958–24.72 ms** (24.72 first gate, 18.958 repo gate,
+  23.107 first clean attempt run in the repo, 21.81 final clean-checkout gate), while
+  `draw_calls`/`primitives`/`instances` stayed stable at 47/14629/4096. Re-run the
+  measurement before quoting numbers after a material rendering or chrome change.
 - These four headline numbers (`draw_calls`, `primitives`, `instances`, `frame_p95_ms`) are the
-  values from the last measured gate run (pve, xvfb); the coordinator will update them if the
-  final clean gate run differs.
+  values from the final clean-checkout gate run on pve (xvfb/llvmpipe).
 
 ## Exact re-measure command
 
