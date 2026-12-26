@@ -1,3 +1,16 @@
 # agent state (prompts, logs, session ids) - not part of the game
 agent/
 *.log
+
+# build output
+target/
+.cargo-home/
+
+# godot
+godot/.godot/
+godot/addons/sim_core/bin/
+*.so
+
+# generated saves and transient city dumps
+out/city.osim
+out/city_*.json
