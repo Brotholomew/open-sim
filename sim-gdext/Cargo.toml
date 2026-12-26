@@ -8,5 +8,7 @@ name = "sim_gdext"
 crate-type = ["cdylib"]
 
 [dependencies]
-godot = "0.5"
+# Bindings are generated from the Godot 4.8 API JSON via GODOT4_GDEXTENSION_JSON
+# (gdext 0.5.6 has no api-4-8 feature); see ci/build.sh and docs/build.md.
+godot = { version = "0.5", features = ["api-custom-json"] }
 sim-core = { path = "../sim-core" }
