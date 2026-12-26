@@ -31,6 +31,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2e2ffeedd7b97d594425503b3963eb772e11932068c3c01e1d440bd71af50209"
 dependencies = [
  "gdextension-api",
+ "nanoserde",
+ "which",
 ]
 
 [[package]]
@@ -229,6 +231,15 @@ checksum = "9a42528baceab6c7784446df2a10f4185078c39bf73dc614f154353f1a6b1229"
 dependencies = [
  "proc-macro2",
  "quote",
+]
+
+[[package]]
+name = "which"
+version = "8.0.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02dcfab1bfc27ac683a5d3575510a6790986484b7ff56ccfc0aece0ec490f7db"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

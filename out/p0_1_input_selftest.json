@@ -1,0 +1,227 @@
+{
+  "after": {
+    "budget": "unlimited",
+    "camera": {
+      "distance": 240.0,
+      "pitch": 55.0,
+      "target_x": 0.0,
+      "target_z": 0.0,
+      "yaw": 35.0
+    },
+    "counts": {
+      "parcels": 0.0,
+      "projects": 0.0,
+      "recreations": 0.0,
+      "roads": 0.0
+    },
+    "date": "2026-01-01",
+    "day": 0.0,
+    "last_cmd": "camera.set",
+    "playing": false,
+    "selection": null,
+    "speed": 1.0,
+    "tool": "select"
+  },
+  "after_dump": {
+    "budget": "unlimited",
+    "camera": {
+      "distance": 240.0,
+      "pitch": 55.0,
+      "target_x": 0.0,
+      "target_z": 0.0,
+      "yaw": 35.0
+    },
+    "date": "2026-01-01",
+    "day": 0.0,
+    "parcels": [],
+    "playing": false,
+    "projects": [],
+    "recreations": [],
+    "render_stats": {
+      "draw_calls": 0.0,
+      "frame_p95_ms": null,
+      "instances": 0.0,
+      "primitives": 0.0
+    },
+    "roads": [],
+    "seed": 1.0,
+    "selection": null,
+    "speed": 1.0,
+    "tool": "select",
+    "version": 1.0
+  },
+  "before": {
+    "budget": "unlimited",
+    "camera": {
+      "distance": 240.0,
+      "pitch": 55.0,
+      "target_x": 0.0,
+      "target_z": 0.0,
+      "yaw": 35.0
+    },
+    "counts": {
+      "parcels": 0.0,
+      "projects": 0.0,
+      "recreations": 0.0,
+      "roads": 0.0
+    },
+    "date": "2026-01-01",
+    "day": 0.0,
+    "last_cmd": "select",
+    "playing": false,
+    "selection": null,
+    "speed": 1.0,
+    "tool": "select"
+  },
+  "before_dump": {
+    "budget": "unlimited",
+    "camera": {
+      "distance": 240.0,
+      "pitch": 55.0,
+      "target_x": 0.0,
+      "target_z": 0.0,
+      "yaw": 35.0
+    },
+    "date": "2026-01-01",
+    "day": 0.0,
+    "parcels": [],
+    "playing": false,
+    "projects": [],
+    "recreations": [],
+    "render_stats": {
+      "draw_calls": 0.0,
+      "frame_p95_ms": null,
+      "instances": 0.0,
+      "primitives": 0.0
+    },
+    "roads": [],
+    "seed": 1.0,
+    "selection": null,
+    "speed": 1.0,
+    "tool": "select",
+    "version": 1.0
+  },
+  "checks": [
+    {
+      "actual": {
+        "pitch": 50.0,
+        "yaw": 45.0
+      },
+      "expected": {
+        "pitch": 50.0,
+        "yaw": 45.0
+      },
+      "name": "rmb_orbit",
+      "pass": true
+    },
+    {
+      "actual": {
+        "target_x": -5.30330076813698,
+        "target_z": 15.9099023044109
+      },
+      "expected": {
+        "target_x": -5.30330076813698,
+        "target_z": 15.9099023044109
+      },
+      "name": "mmb_pan",
+      "pass": true
+    },
+    {
+      "actual": {
+        "distance": 216.0
+      },
+      "expected": {
+        "distance": 216.0
+      },
+      "name": "wheel_zoom",
+      "pass": true
+    },
+    {
+      "actual": [
+        "road",
+        "zone",
+        "recreation",
+        "parcel",
+        "delete",
+        "select"
+      ],
+      "expected": [
+        "road",
+        "zone",
+        "recreation",
+        "parcel",
+        "delete",
+        "select"
+      ],
+      "name": "tool_keys",
+      "pass": true
+    },
+    {
+      "actual": {
+        "after_first": true,
+        "after_second": false
+      },
+      "expected": {
+        "after_first": true,
+        "after_second": false
+      },
+      "name": "space_play_pause",
+      "pass": true
+    },
+    {
+      "actual": {
+        "last_cmd": "select.clear",
+        "selection": null
+      },
+      "expected": {
+        "last_cmd": "select.clear",
+        "selection": null
+      },
+      "name": "esc_select_clear",
+      "pass": true
+    },
+    {
+      "actual": {
+        "target_x": -11.6672615110874,
+        "target_z": 9.54594156146046
+      },
+      "expected": {
+        "target_x": -11.6672615110874,
+        "target_z": 9.54594156146046
+      },
+      "name": "arrow_pan",
+      "pass": true
+    },
+    {
+      "actual": {
+        "after_minus": 213.84,
+        "after_plus": 194.4
+      },
+      "expected": {
+        "after_minus": 213.84,
+        "after_plus": 194.4
+      },
+      "name": "plus_minus_zoom",
+      "pass": true
+    },
+    {
+      "actual": {
+        "distance": 240.0,
+        "pitch": 55.0,
+        "target_x": 0.0,
+        "target_z": 0.0,
+        "yaw": 35.0
+      },
+      "expected": {
+        "distance": 240.0,
+        "pitch": 55.0,
+        "target_x": 0.0,
+        "target_z": 0.0,
+        "yaw": 35.0
+      },
+      "name": "home_default_camera",
+      "pass": true
+    }
+  ],
+  "ok": true
+}
