@@ -14,6 +14,7 @@ godot/addons/sim_core/bin/
 
 # generated saves and transient city dumps
 out/city.osim
+out/city_*.osim
 out/city_*.json
 out/city_*.txt
 

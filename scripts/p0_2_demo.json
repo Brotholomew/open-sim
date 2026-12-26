@@ -1,0 +1,11 @@
+[
+  {"cmd": "project.create", "name": "Riverside first block"},
+  {"cmd": "road.preset", "preset": "arterial_4"},
+  {"cmd": "road.place", "arc": {"center": [0.0, 0.0], "radius": 80.0, "start_deg": -30.0, "sweep_deg": 60.0}},
+  {"cmd": "road.place", "arc": {"center": [0.0, 0.0], "radius": 80.0, "start_deg": 30.0, "sweep_deg": 60.0}},
+  {"cmd": "road.preset", "preset": "street_2"},
+  {"cmd": "road.place", "points": [[69.28203230275509, -40.0], [0.0, 0.0]]},
+  {"cmd": "road.place", "points": [[0.0, 80.0], [0.0, 0.0]]},
+  {"cmd": "camera.set", "target_x": 25.0, "target_z": 20.0, "distance": 300.0, "yaw": 35.0, "pitch": 55.0},
+  {"cmd": "road.select", "id": "r1"}
+]
