@@ -7,6 +7,6 @@
   {"cmd": "road.preset", "preset": "street_2"},
   {"cmd": "road.place", "points": [[69.28203230275509, -40.0], [0.0, 0.0]]},
   {"cmd": "road.place", "points": [[0.0, 80.0], [0.0, 0.0]]},
-  {"cmd": "camera.set", "target_x": 25.0, "target_z": 20.0, "distance": 300.0, "yaw": 35.0, "pitch": 55.0},
+  {"cmd": "camera.set", "target_x": 45.0, "target_z": 25.0, "distance": 225.0, "yaw": 35.0, "pitch": 55.0},
   {"cmd": "road.select", "id": "r1"}
 ]

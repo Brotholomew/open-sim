@@ -74,6 +74,41 @@ func _coerce_int_field(obj: Dictionary, key: String) -> void:
 			obj[key] = int(fv)
 
 
+# Godot's JSON parser can hand back an integral number as float (e.g. a lane
+# entry `"count": 2` arrives as 2.0), and JSON.stringify would re-emit `2.0`,
+# which serde_json reads as a float - SimCore then rejects `invalid_lane_count`
+# before checking anything else. Coerce every integral float `count` inside a
+# top-level `lanes` array argument (road.set_lanes, road.place) back to int.
+# Non-integral floats (1.5), strings ("2"), bools and NaN/INF are left
+# untouched so SimCore still rejects them with invalid_lane_count. The caller's
+# lane dictionaries are never mutated (changed entries are copied).
+func _coerce_lane_counts(obj: Dictionary) -> void:
+	var lanes_val = obj.get("lanes", null)
+	if typeof(lanes_val) != TYPE_ARRAY:
+		return
+	var lanes: Array = lanes_val
+	var out: Array = []
+	var changed: bool = false
+	for entry in lanes:
+		if typeof(entry) != TYPE_DICTIONARY:
+			out.append(entry)
+			continue
+		var lane: Dictionary = entry
+		if lane.has("count"):
+			var v = lane["count"]
+			if typeof(v) == TYPE_FLOAT:
+				var fv: float = v
+				if is_finite(fv) and fv == floor(fv):
+					var coerced: Dictionary = lane.duplicate()
+					coerced["count"] = int(fv)
+					out.append(coerced)
+					changed = true
+					continue
+		out.append(lane)
+	if changed:
+		obj["lanes"] = out
+
+
 ## Dispatch one command. `args` are flattened into the command object next to
 ## "cmd" ({"cmd": cmd, ...args}). Returns the parsed reply dictionary:
 ## {"ok": true, "cmd": ..., "result": ...} or
@@ -106,6 +141,9 @@ func send(cmd: String, args: Dictionary = {}) -> Dictionary:
 			_coerce_int_field(obj, "frames")
 		"bench.rebuild":
 			_coerce_int_field(obj, "samples")
+	# Lane counts in a `lanes` array argument (road.set_lanes / road.place)
+	# must reach SimCore as JSON integers (see _coerce_lane_counts).
+	_coerce_lane_counts(obj)
 	# `render.measure` / `bench.rebuild` passed through send() only ask SimCore
 	# to validate the arguments and update last_cmd; the sampling is done by
 	# measure_render() / bench_rebuild().

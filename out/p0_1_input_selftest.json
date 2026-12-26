@@ -23,6 +23,7 @@
     "tool": "select"
   },
   "after_dump": {
+    "blocks": [],
     "budget": "unlimited",
     "camera": {
       "distance": 240.0,
@@ -43,6 +44,8 @@
       "instances": 0.0,
       "primitives": 0.0
     },
+    "road_draft": null,
+    "road_preset": "custom",
     "roads": [],
     "seed": 1.0,
     "selection": null,
@@ -74,6 +77,7 @@
     "tool": "select"
   },
   "before_dump": {
+    "blocks": [],
     "budget": "unlimited",
     "camera": {
       "distance": 240.0,
@@ -94,6 +98,8 @@
       "instances": 0.0,
       "primitives": 0.0
     },
+    "road_draft": null,
+    "road_preset": "custom",
     "roads": [],
     "seed": 1.0,
     "selection": null,
