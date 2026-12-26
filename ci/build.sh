@@ -18,9 +18,9 @@ export RUSTUP_HOME="${RUSTUP_HOME:-/srv/shared/workspaces/sim-research/toolchain
 export PATH="/srv/shared/workspaces/sim-research/toolchain/cargo/bin:$PATH"
 export CARGO_HOME="${CARGO_HOME:-$ROOT/.cargo-home}"
 export GODOT_SILENCE_ROOT_WARNING=1
-# Cap parallel rustc jobs so cold gdext builds stay within the shared pve host's
-# memory budget even when other services are resident; override with CARGO_BUILD_JOBS.
-export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
+# Default to 1 parallel rustc job to fit the shared pve host's memory budget even
+# when other services are resident; override with CARGO_BUILD_JOBS if you have headroom.
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}"
 mkdir -p "$ROOT/build" "$CARGO_HOME"
 
 API_JSON="$ROOT/build/extension_api.json"
