@@ -13,7 +13,7 @@ there unless noted.
 | Rust `Cargo.toml` | workspace at repo root, members `sim-core` and `sim-gdext` |
 | gdext | `godot = { version = "0.5", features = ["api-custom-json"] }` (resolves to `0.5.6`; `godot-core`/`godot-macros`/`godot-ffi`/`godot-bindings` 0.5.6, `gdextension-api` 0.5.2). gdext 0.5.6 has **no** `api-4-8` feature; bindings are generated from the Godot 4.8 API JSON (see below). |
 | Godot extension | `godot/addons/sim_core/sim_core.gdextension`: `entry_symbol = "gdext_rust_init"`, `compatibility_minimum = "4.2"`, `reloadable = false`, linux release/debug → `res://addons/sim_core/bin/libsim_gdext.so` |
-| Renderer | `gl_compatibility`, viewport 1280×720, vsync off, main scene = shell |
+| Renderer | `gl_compatibility`, logical viewport 1280×720 with `canvas_items` stretch + aspect keep (uniform scale, letterbox bands black `#000000`), window min size 1280×720, vsync off, main scene = shell |
 
 `CARGO_HOME` is deliberately repo-local (`$ROOT/.cargo-home`, gitignored) so builds
 never write root-owned cache files into the shared sim-research toolchain. Crates are
@@ -204,6 +204,16 @@ with `--headless`):
 
 ```bash
 xvfb-run -a -s "-screen 0 1280x720x24" $GODOT --path godot -- shot out/p0_1_shell.png
+```
+
+`window.shot <W>x<H> <out.png>` grabs the real window content via an Xvfb screen crop
+(canvas_items stretch: uniform scale, centred; measured letterbox bands are black
+`#000000`, while `#12161D` is the viewport clear background); use an xvfb screen at least
+as large as the requested window (1920x1080 covers 1600x1000):
+
+```bash
+xvfb-run -a -s "-screen 0 1920x1080x24" $GODOT --path godot -- \
+  window.shot 1600x900 out/p0_1_window_1600x900.png
 ```
 
 Camera-script view (same map view as the plain shot; the only pixel difference is the

@@ -1,7 +1,7 @@
 extends Node
 ## Agent CLI: handles arguments after `--`, processed left to right, then quits.
 ##   input.selftest <out.json> | run <script.json> | dump <out.json> |
-##   shot <out.png> | save <path> | load <path> | seed <n>
+##   shot <out.png> | window.shot <W>x<H> <out.png> | save <path> | load <path> | seed <n>
 ## With no user args it does nothing so the interactive shell stays up.
 ## On failure it prints a plain message to stderr and quits with code 1 without
 ## processing further arguments.
@@ -122,6 +122,108 @@ func _process_args(args: PackedStringArray) -> void:
 				if serr != OK:
 					_fail("shot: cannot write %s (error %d)" % [png_path, serr])
 					return
+			"window.shot":
+				if i >= args.size():
+					_fail("window.shot: missing size and output path (usage: window.shot <W>x<H> <out.png>)")
+					return
+				if i + 1 >= args.size():
+					_fail("window.shot: missing output path (usage: window.shot <W>x<H> <out.png>)")
+					return
+				var size_text: String = args[i]
+				var wshot_arg: String = args[i + 1]
+				i += 2
+				var size_parts: PackedStringArray = size_text.split("x")
+				if size_parts.size() != 2 or not size_parts[0].is_valid_int() or not size_parts[1].is_valid_int():
+					_fail("window.shot: invalid size '%s' (expected <W>x<H>)" % size_text)
+					return
+				var wshot_w: int = int(size_parts[0])
+				var wshot_h: int = int(size_parts[1])
+				if wshot_w <= 0 or wshot_h <= 0:
+					_fail("window.shot: size must be positive: '%s'" % size_text)
+					return
+				var wshot_path: String = str(Dispatcher.resolve_path(wshot_arg))
+				if not _ensure_parent_dir(wshot_path, "window.shot"):
+					return
+				var wshot_win_node: Window = get_window()
+				if wshot_win_node == null:
+					_fail("window.shot: no window")
+					return
+				var wshot_cleared_min: bool = false
+				if wshot_w < 1280 or wshot_h < 720:
+					wshot_win_node.min_size = Vector2i(0, 0)
+					wshot_cleared_min = true
+				wshot_win_node.size = Vector2i(wshot_w, wshot_h)
+				DisplayServer.window_set_size(Vector2i(wshot_w, wshot_h))
+				var wshot_orig_pos: Vector2i = DisplayServer.window_get_position()
+				DisplayServer.window_set_position(Vector2i(0, 0))
+				# Fixed deterministic wait: let the Window/OS resize land and the frame redraw.
+				await get_tree().process_frame
+				await get_tree().process_frame
+				await get_tree().process_frame
+				await get_tree().process_frame
+				await get_tree().process_frame
+				await get_tree().process_frame
+				await get_tree().process_frame
+				await get_tree().process_frame
+				await RenderingServer.frame_post_draw
+				await RenderingServer.frame_post_draw
+				# Fixed deterministic wait again for the moved window to be redrawn at (0,0).
+				await get_tree().process_frame
+				await get_tree().process_frame
+				await get_tree().process_frame
+				await get_tree().process_frame
+				await RenderingServer.frame_post_draw
+				await RenderingServer.frame_post_draw
+				var wshot_win: Vector2i = DisplayServer.window_get_size()
+				var wshot_pos: Vector2i = DisplayServer.window_get_position()
+				var wshot_screen: Image = DisplayServer.screen_get_image(0)
+				if wshot_screen == null:
+					if wshot_cleared_min:
+						wshot_win_node.min_size = Vector2i(1280, 720)
+					DisplayServer.window_set_position(wshot_orig_pos)
+					_fail("window.shot: screen capture unavailable")
+					return
+				var wshot_sw: int = wshot_screen.get_width()
+				var wshot_sh: int = wshot_screen.get_height()
+				if wshot_pos.x < 0 or wshot_pos.y < 0 or wshot_pos.x + wshot_win.x > wshot_sw or wshot_pos.y + wshot_win.y > wshot_sh:
+					if wshot_cleared_min:
+						wshot_win_node.min_size = Vector2i(1280, 720)
+					DisplayServer.window_set_position(wshot_orig_pos)
+					_fail("window.shot: window %dx%d at %d,%d does not fit on screen %dx%d (use a larger xvfb screen)" % [wshot_win.x, wshot_win.y, wshot_pos.x, wshot_pos.y, wshot_sw, wshot_sh])
+					return
+				var wshot_img: Image = wshot_screen.get_region(Rect2i(wshot_pos.x, wshot_pos.y, wshot_win.x, wshot_win.y))
+				if wshot_img == null:
+					if wshot_cleared_min:
+						wshot_win_node.min_size = Vector2i(1280, 720)
+					DisplayServer.window_set_position(wshot_orig_pos)
+					_fail("window.shot: screen crop unavailable")
+					return
+				var wshot_iw: int = wshot_img.get_width()
+				var wshot_ih: int = wshot_img.get_height()
+				if wshot_iw <= 0 or wshot_ih <= 0:
+					if wshot_cleared_min:
+						wshot_win_node.min_size = Vector2i(1280, 720)
+					DisplayServer.window_set_position(wshot_orig_pos)
+					_fail("window.shot: empty screen capture %dx%d" % [wshot_iw, wshot_ih])
+					return
+				if wshot_iw != wshot_win.x or wshot_ih != wshot_win.y:
+					if wshot_cleared_min:
+						wshot_win_node.min_size = Vector2i(1280, 720)
+					DisplayServer.window_set_position(wshot_orig_pos)
+					_fail("window.shot: captured image %dx%d does not match window %dx%d" % [wshot_iw, wshot_ih, wshot_win.x, wshot_win.y])
+					return
+				var wshot_serr: int = int(wshot_img.save_png(wshot_path))
+				if wshot_serr != OK:
+					if wshot_cleared_min:
+						wshot_win_node.min_size = Vector2i(1280, 720)
+					DisplayServer.window_set_position(wshot_orig_pos)
+					_fail("window.shot: cannot write %s (error %d)" % [wshot_path, wshot_serr])
+					return
+				var wshot_scale: float = min(float(wshot_win.x) / 1280.0, float(wshot_win.y) / 720.0)
+				print("window.shot: window=%dx%d image=%dx%d canvas_scale=%s" % [wshot_win.x, wshot_win.y, wshot_iw, wshot_ih, str(wshot_scale)])
+				if wshot_cleared_min:
+					wshot_win_node.min_size = Vector2i(1280, 720)
+				DisplayServer.window_set_position(wshot_orig_pos)
 			"save":
 				if i >= args.size():
 					_fail("save: missing file path")

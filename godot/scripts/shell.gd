@@ -15,6 +15,9 @@ var _last_geom_key: String = ""
 
 
 func _ready() -> void:
+	var win = get_window()
+	if win != null:
+		win.min_size = Vector2i(1280, 720)
 	var container := SubViewportContainer.new()
 	container.name = "MapContainer"
 	container.position = Vector2(56.0, 44.0)

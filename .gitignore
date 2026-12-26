@@ -19,5 +19,8 @@ out/city_*.json
 out/city_*.txt
 out/city_*.png
 
-# transient gate screenshot (p0_1_state.json / p0_1_shell.png stay tracked)
+# transient gate screenshots (p0_1_state.json / p0_1_shell.png stay tracked;
+# window 1024x600/1600x900/1600x1000 evidence is tracked)
 out/p0_1_view.png
+out/p0_1_window_1280x720.png
+out/p0_1_window_back_1280x720.png
