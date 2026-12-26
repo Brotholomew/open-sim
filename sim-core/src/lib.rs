@@ -1,9 +1,15 @@
-//! Pure-Rust state model and command dispatcher for open-sim P0.1.
+//! Pure-Rust state model and command dispatcher for open-sim P0.2 (lane-level
+//! road builder on the P0.1 shell).
 //!
 //! No Godot dependency lives here: `State` owns plain data, can be sent across
 //! threads, and every public entry point is total over arbitrary input.
 
 use serde_json::{Map, Number, Value};
+
+mod blocks;
+mod roads;
+
+use roads::{Geometry, Level, Material, Project, Road};
 
 const VERSION: i64 = 1;
 const DEFAULT_SAVE_PATH: &str = "out/city.osim";
@@ -11,7 +17,7 @@ const DEFAULT_SAVE_PATH: &str = "out/city.osim";
 const TOOLS: [&str; 6] = ["select", "road", "zone", "recreation", "parcel", "delete"];
 const SPEEDS: [i64; 3] = [1, 4, 8];
 
-const STATE_KEYS: [&str; 14] = [
+const STATE_KEYS: [&str; 16] = [
     "budget",
     "camera",
     "date",
@@ -20,6 +26,8 @@ const STATE_KEYS: [&str; 14] = [
     "playing",
     "projects",
     "recreations",
+    "road_draft",
+    "road_preset",
     "roads",
     "selection",
     "seed",
@@ -157,12 +165,15 @@ struct CoreState {
     playing: bool,
     tool: String,
     camera: Camera,
-    selection: Value,
+    /// `None` or the selected road id (`selection = {"id": ..., "kind": "road"}`).
+    selection: Option<String>,
     parcels: Vec<Value>,
-    projects: Vec<Value>,
+    projects: Vec<Project>,
     recreations: Vec<Value>,
-    roads: Vec<Value>,
+    roads: Vec<Road>,
     budget: String,
+    road_preset: String,
+    road_draft: Vec<(f64, f64)>,
 }
 
 impl CoreState {
@@ -175,12 +186,14 @@ impl CoreState {
             playing: false,
             tool: String::from("select"),
             camera: Camera::default(),
-            selection: Value::Null,
+            selection: None,
             parcels: Vec::new(),
             projects: Vec::new(),
             recreations: Vec::new(),
             roads: Vec::new(),
             budget: String::from("unlimited"),
+            road_preset: String::from("custom"),
+            road_draft: Vec::new(),
         }
     }
 
@@ -194,6 +207,42 @@ impl CoreState {
         )
     }
 
+    fn selection_value(&self) -> Value {
+        match &self.selection {
+            None => Value::Null,
+            Some(id) => obey!(
+                ("id", Value::String(id.clone())),
+                ("kind", Value::String(String::from("road"))),
+            ),
+        }
+    }
+
+    fn draft_value(&self) -> Value {
+        if self.road_draft.is_empty() {
+            Value::Null
+        } else {
+            obey!(
+                ("points", Value::Array(
+                    self.road_draft
+                        .iter()
+                        .map(|p| Value::Array(vec![fnum(p.0), fnum(p.1)]))
+                        .collect()
+                ))
+            )
+        }
+    }
+
+    fn roads_values(&self) -> Vec<Value> {
+        self.roads.iter().map(|r| r.to_value()).collect()
+    }
+
+    fn projects_values(&self) -> Vec<Value> {
+        self.projects
+            .iter()
+            .map(|p| p.to_value(&self.roads))
+            .collect()
+    }
+
     fn state_entries(&self) -> Vec<(String, Value)> {
         vec![
             (String::from("budget"), Value::String(self.budget.clone())),
@@ -202,13 +251,24 @@ impl CoreState {
             (String::from("day"), inum(self.day)),
             (String::from("parcels"), Value::Array(self.parcels.clone())),
             (String::from("playing"), Value::Bool(self.playing)),
-            (String::from("projects"), Value::Array(self.projects.clone())),
+            (
+                String::from("projects"),
+                Value::Array(self.projects_values()),
+            ),
             (
                 String::from("recreations"),
                 Value::Array(self.recreations.clone()),
             ),
-            (String::from("roads"), Value::Array(self.roads.clone())),
-            (String::from("selection"), self.selection.clone()),
+            (String::from("road_draft"), self.draft_value()),
+            (
+                String::from("road_preset"),
+                Value::String(self.road_preset.clone()),
+            ),
+            (
+                String::from("roads"),
+                Value::Array(self.roads_values()),
+            ),
+            (String::from("selection"), self.selection_value()),
             (String::from("seed"), inum(self.seed)),
             (String::from("speed"), inum(self.speed)),
             (String::from("tool"), Value::String(self.tool.clone())),
@@ -293,6 +353,45 @@ fn get_string<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
         Some(Value::String(s)) => Some(s.as_str()),
         _ => None,
     }
+}
+
+/// `id` argument of `road.*` commands: must be a non-empty string else `bad_args`.
+fn require_id(obj: &Map<String, Value>) -> Result<String, (String, String)> {
+    match obj.get("id") {
+        Some(Value::String(s)) if !s.is_empty() => Ok(s.clone()),
+        _ => err("bad_args", "id must be a non-empty string"),
+    }
+}
+
+fn road_index(roads: &[Road], id: &str) -> Option<usize> {
+    roads.iter().position(|r| r.id == id)
+}
+
+fn project_index(projects: &[Project], id: &str) -> Option<usize> {
+    projects.iter().position(|p| p.id == id)
+}
+
+/// Next `<prefix>N` id: max numeric suffix among existing ids + 1 (or 1).
+fn next_numbered_id(prefix: char, ids: impl Iterator<Item = String>) -> String {
+    let mut max = 0i64;
+    for id in ids {
+        if let Some(rest) = id.strip_prefix(prefix) {
+            if let Ok(n) = rest.parse::<i64>() {
+                if n > max {
+                    max = n;
+                }
+            }
+        }
+    }
+    format!("{}{}", prefix, max.saturating_add(1))
+}
+
+fn next_road_id(roads: &[Road]) -> String {
+    next_numbered_id('r', roads.iter().map(|r| r.id.clone()))
+}
+
+fn next_project_id(projects: &[Project]) -> String {
+    next_numbered_id('p', projects.iter().map(|p| p.id.clone()))
 }
 
 fn parse_stats(stats_json: &str) -> Value {
@@ -425,10 +524,6 @@ fn parse_state_object(obj: &Map<String, Value>) -> Result<CoreState, (String, St
         Some(Value::String(_)) => {}
         _ => return err("bad_format", "state.date must be a string"),
     }
-    match obj.get("selection") {
-        Some(Value::Null) => {}
-        _ => return err("bad_format", "state.selection must be null"),
-    }
     let camera = match obj.get("camera") {
         Some(Value::Object(cam)) => parse_camera(cam)?,
         _ => return err("bad_format", "state.camera must be an object"),
@@ -442,9 +537,97 @@ fn parse_state_object(obj: &Map<String, Value>) -> Result<CoreState, (String, St
     };
 
     let parcels = parse_array("parcels")?;
-    let projects = parse_array("projects")?;
     let recreations = parse_array("recreations")?;
-    let roads = parse_array("roads")?;
+
+    let road_preset = match obj.get("road_preset") {
+        Some(Value::String(s)) if roads::is_valid_preset(s) => s.clone(),
+        _ => return err("bad_format", "state.road_preset is invalid"),
+    };
+    let road_draft = match obj.get("road_draft") {
+        Some(v) => match roads::parse_road_draft_value(v) {
+            Ok(d) => d,
+            Err(m) => return err("bad_format", format!("state.road_draft: {}", m)),
+        },
+        None => return err("bad_format", "missing state field: road_draft"),
+    };
+
+    // Projects first (roads refer to them), then roads, then cross-checks.
+    let projects_arr = parse_array("projects")?;
+    let mut projects: Vec<Project> = Vec::with_capacity(projects_arr.len());
+    for (i, v) in projects_arr.iter().enumerate() {
+        let p = match roads::parse_project_value(v) {
+            Ok(p) => p,
+            Err(m) => return err("bad_format", format!("state.projects[{}]: {}", i, m)),
+        };
+        if projects.iter().any(|q| q.id == p.id) {
+            return err("bad_format", "duplicate project id");
+        }
+        projects.push(p);
+    }
+
+    let roads_arr = parse_array("roads")?;
+    let mut road_vec: Vec<Road> = Vec::with_capacity(roads_arr.len());
+    for (i, v) in roads_arr.iter().enumerate() {
+        let r = match roads::parse_road_value(v) {
+            Ok(r) => r,
+            Err(m) => return err("bad_format", format!("state.roads[{}]: {}", i, m)),
+        };
+        if road_vec.iter().any(|q| q.id == r.id) {
+            return err("bad_format", "duplicate road id");
+        }
+        road_vec.push(r);
+    }
+
+    for r in &road_vec {
+        if let Some(pid) = &r.project_id {
+            if !projects.iter().any(|p| &p.id == pid) {
+                return err("bad_format", "road.project_id refers to an unknown project");
+            }
+        }
+    }
+    let mut seen_road_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for p in &projects {
+        for rid in &p.road_ids {
+            let road = match road_vec.iter().find(|r| &r.id == rid) {
+                Some(r) => r,
+                None => return err("bad_format", "project.road_ids refers to an unknown road"),
+            };
+            if !seen_road_ids.insert(rid.as_str()) {
+                return err("bad_format", "road listed in more than one project");
+            }
+            if road.project_id.as_deref() != Some(p.id.as_str()) {
+                return err(
+                    "bad_format",
+                    "project.road_ids inconsistent with road.project_id",
+                );
+            }
+        }
+    }
+    for r in &road_vec {
+        if let Some(pid) = &r.project_id {
+            let p = projects.iter().find(|p| &p.id == pid).unwrap();
+            if !p.road_ids.contains(&r.id) {
+                return err(
+                    "bad_format",
+                    "road.project_id inconsistent with project.road_ids",
+                );
+            }
+        }
+    }
+
+    let selection = match obj.get("selection") {
+        Some(v) => match roads::parse_selection_value(v) {
+            Ok(Some(id)) => {
+                if !road_vec.iter().any(|r| r.id == id) {
+                    return err("bad_format", "state.selection refers to an unknown road");
+                }
+                Some(id)
+            }
+            Ok(None) => None,
+            Err(m) => return err("bad_format", format!("state.selection: {}", m)),
+        },
+        None => return err("bad_format", "missing state field: selection"),
+    };
 
     Ok(CoreState {
         version: VERSION,
@@ -454,12 +637,14 @@ fn parse_state_object(obj: &Map<String, Value>) -> Result<CoreState, (String, St
         playing,
         tool,
         camera,
-        selection: Value::Null,
+        selection,
         parcels,
         projects,
         recreations,
-        roads,
+        roads: road_vec,
         budget,
+        road_preset,
+        road_draft,
     })
 }
 
@@ -549,7 +734,7 @@ impl State {
             ("day", inum(self.core.day)),
             ("last_cmd", Value::String(self.last_cmd.clone())),
             ("playing", Value::Bool(self.core.playing)),
-            ("selection", self.core.selection.clone()),
+            ("selection", self.core.selection_value()),
             ("speed", inum(self.core.speed)),
             ("tool", Value::String(self.core.tool.clone())),
         )
@@ -561,6 +746,13 @@ impl State {
 
     fn dump_value(&self, stats_json: &str) -> Value {
         let mut entries = self.core.state_entries();
+        // `blocks` is derived from the canonical `roads` array on every dump;
+        // it is never stored in core state nor saved in `.osim`.
+        let roads_values = self.core.roads_values();
+        entries.push((
+            String::from("blocks"),
+            blocks::blocks_value(&roads_values),
+        ));
         entries.push((String::from("render_stats"), parse_stats(stats_json)));
         sorted_object(entries)
     }
@@ -746,43 +938,515 @@ impl State {
             }
 
             "camera.focus" => {
-                if let Some(id) = obj.get("id") {
-                    let valid = match id {
-                        Value::String(_) => true,
-                        Value::Number(n) => is_json_integer(n),
-                        _ => false,
-                    };
-                    if !valid {
-                        return err("bad_args", "id must be a string or integer");
+                let target = match obj.get("id") {
+                    Some(Value::String(s)) => match self.core.roads.iter().find(|r| &r.id == s) {
+                        Some(r) => r.geometry.midpoint(),
+                        None => return err("not_found", format!("no road with id {}", s)),
+                    },
+                    Some(Value::Number(n)) if is_json_integer(n) => {
+                        return err("not_found", "no road with that id")
                     }
+                    Some(_) => return err("bad_args", "id must be a string or integer"),
+                    None => match self
+                        .core
+                        .selection
+                        .as_deref()
+                        .and_then(|sid| self.core.roads.iter().find(|r| r.id == sid))
+                    {
+                        Some(r) => r.geometry.midpoint(),
+                        None => return err("no_selection", "nothing is selected"),
+                    },
+                };
+                if !target.0.is_finite() || !target.1.is_finite() {
+                    return err("bad_args", "focus target overflow");
                 }
-                err("no_selection", "nothing is selectable in P0.1")
+                let mut next = self.core.clone();
+                next.camera.target_x = target.0;
+                next.camera.target_z = target.1;
+                let cam = next.camera_value();
+                self.commit(next);
+                Ok(obey!(("camera", cam)))
             }
 
             "select.clear" => {
                 let mut next = self.core.clone();
-                next.selection = Value::Null;
+                next.selection = None;
                 self.commit(next);
                 Ok(obey!(("selection", Value::Null)))
             }
 
             "select.set" => {
-                match obj.get("id") {
-                    Some(Value::String(_)) => {}
-                    Some(Value::Number(n)) if is_json_integer(n) => {}
+                let road_id: Option<String> = match obj.get("id") {
+                    Some(Value::String(s)) => Some(s.clone()),
+                    Some(Value::Number(n)) if is_json_integer(n) => None,
                     _ => return err("bad_args", "id must be a string or integer"),
+                };
+                match road_id {
+                    Some(rid) if road_index(&self.core.roads, &rid).is_some() => {
+                        let mut next = self.core.clone();
+                        next.selection = Some(rid);
+                        let sel = next.selection_value();
+                        self.commit(next);
+                        Ok(obey!(("selection", sel)))
+                    }
+                    _ => err("not_found", "no object with that id"),
                 }
-                err("not_found", "no object with that id")
             }
 
             "select.area" => {
-                for key in ["x0", "z0", "x1", "z1"] {
-                    if get_number(obj, key).is_none() {
-                        return err("bad_args", format!("{} must be a number", key));
+                let x0 = match get_number(obj, "x0") {
+                    Some(v) => v,
+                    None => return err("bad_args", "x0 must be a number"),
+                };
+                let z0 = match get_number(obj, "z0") {
+                    Some(v) => v,
+                    None => return err("bad_args", "z0 must be a number"),
+                };
+                let x1 = match get_number(obj, "x1") {
+                    Some(v) => v,
+                    None => return err("bad_args", "x1 must be a number"),
+                };
+                let z1 = match get_number(obj, "z1") {
+                    Some(v) => v,
+                    None => return err("bad_args", "z1 must be a number"),
+                };
+                let (xmin, xmax) = if x0 <= x1 { (x0, x1) } else { (x1, x0) };
+                let (zmin, zmax) = if z0 <= z1 { (z0, z1) } else { (z1, z0) };
+                let mut ids: Vec<String> = self
+                    .core
+                    .roads
+                    .iter()
+                    .filter(|r| {
+                        let (mx, mz) = r.geometry.midpoint();
+                        mx >= xmin && mx <= xmax && mz >= zmin && mz <= zmax
+                    })
+                    .map(|r| r.id.clone())
+                    .collect();
+                ids.sort();
+                Ok(obey!(
+                    ("ids", Value::Array(ids.into_iter().map(Value::String).collect()))
+                ))
+            }
+
+            "road.preset" => {
+                let preset = match obj.get("preset") {
+                    Some(Value::String(s)) => s.clone(),
+                    _ => return err("bad_args", "preset must be a string"),
+                };
+                if !roads::is_valid_preset(&preset) {
+                    return err(
+                        "invalid_preset",
+                        "preset must be street_2, arterial_4 or custom",
+                    );
+                }
+                let mut next = self.core.clone();
+                next.road_preset = preset.clone();
+                self.commit(next);
+                Ok(obey!(("preset", Value::String(preset))))
+            }
+
+            "road.place" => {
+                let has_point = obj.contains_key("point");
+                let has_points = obj.contains_key("points");
+                let has_arc = obj.contains_key("arc");
+                if (has_point as u8) + (has_points as u8) + (has_arc as u8) != 1 {
+                    return err(
+                        "bad_args",
+                        "road.place needs exactly one of point, points or arc",
+                    );
+                }
+                if has_point {
+                    let p = roads::parse_point_value(obj.get("point").unwrap())?;
+                    let mut next = self.core.clone();
+                    next.road_draft.push(p);
+                    let result = obey!(("draft", next.draft_value()));
+                    self.commit(next);
+                    return Ok(result);
+                }
+                let geometry = if has_points {
+                    let pts = roads::parse_points_value(obj.get("points").unwrap())?;
+                    roads::polyline_geometry(pts)?
+                } else {
+                    roads::parse_arc_value(obj.get("arc").unwrap())?
+                };
+                let (road, next) = Self::build_place_road(&self.core, geometry, obj)?;
+                let result = road.to_value();
+                self.commit(next);
+                Ok(result)
+            }
+
+            "road.finish" => {
+                if self.core.road_draft.len() < 2 {
+                    return err(
+                        "empty_draft",
+                        "road_draft needs at least 2 points before road.finish",
+                    );
+                }
+                let geometry = roads::polyline_geometry(self.core.road_draft.clone())?;
+                let preset = roads::preset_config(&self.core.road_preset);
+                let road_id = next_road_id(&self.core.roads);
+                let lanes = preset.lane_list(&road_id);
+                let project_id = self.core.projects.last().map(|p| p.id.clone());
+                let road = Road {
+                    id: road_id,
+                    geometry,
+                    level: preset.level,
+                    material: preset.material,
+                    lanes,
+                    sidewalk_m: preset.sidewalk_m,
+                    reserve_m: preset.reserve_m,
+                    trees_enabled: preset.trees_enabled,
+                    trees_spacing_m: preset.trees_spacing_m,
+                    project_id: project_id.clone(),
+                };
+                let mut next = self.core.clone();
+                next.road_draft.clear();
+                next.roads.push(road.clone());
+                if let Some(pid) = project_id {
+                    if let Some(pi) = project_index(&next.projects, &pid) {
+                        next.projects[pi].road_ids.push(road.id.clone());
                     }
                 }
-                err("not_found", "no objects in area")
+                let result = road.to_value();
+                self.commit(next);
+                Ok(result)
             }
+
+            "road.cancel" => {
+                let mut next = self.core.clone();
+                next.road_draft.clear();
+                self.commit(next);
+                Ok(obey!(("draft", Value::Null)))
+            }
+
+            "road.set_lanes" => {
+                let id = require_id(obj)?;
+                let idx = match road_index(&self.core.roads, &id) {
+                    Some(i) => i,
+                    None => return err("road_not_found", format!("road {} not found", id)),
+                };
+                let lanes_val = match obj.get("lanes") {
+                    Some(v) => v,
+                    None => return err("bad_args", "lanes is required"),
+                };
+                let lanes = roads::parse_lanes_value(lanes_val, &id)?;
+                let level = roads::parse_level_field(obj)?;
+                let material = roads::parse_material_field(obj)?;
+                let sidewalk_m = roads::parse_sidewalk_field(obj)?;
+                let reserve_m = roads::parse_reserve_field(obj)?;
+                let (te, ts) = roads::parse_trees_field(obj)?;
+                let mut next = self.core.clone();
+                {
+                    let r = &mut next.roads[idx];
+                    r.lanes = lanes;
+                    if let Some(v) = level {
+                        r.level = v;
+                    }
+                    if let Some(v) = material {
+                        r.material = v;
+                    }
+                    if let Some(v) = sidewalk_m {
+                        r.sidewalk_m = v;
+                    }
+                    if let Some(v) = reserve_m {
+                        r.reserve_m = v;
+                    }
+                    if let Some(v) = te {
+                        r.trees_enabled = v;
+                    }
+                    if let Some(v) = ts {
+                        r.trees_spacing_m = v;
+                    }
+                }
+                let result = next.roads[idx].to_value();
+                self.commit(next);
+                Ok(result)
+            }
+
+            "road.set_sidewalk" => {
+                let id = require_id(obj)?;
+                let idx = match road_index(&self.core.roads, &id) {
+                    Some(i) => i,
+                    None => return err("road_not_found", format!("road {} not found", id)),
+                };
+                if let Some(side) = obj.get("side") {
+                    match side {
+                        Value::String(s) if s == "both" => {}
+                        _ => return err("bad_args", "side must be \"both\""),
+                    }
+                }
+                let width_m = match obj.get("width_m") {
+                    None => None,
+                    Some(Value::Number(n)) => match n.as_f64().filter(|x| x.is_finite()) {
+                        Some(x) if (0.0..=10.0).contains(&x) => Some(x),
+                        Some(_) => return err("invalid_sidewalk", "width_m must be in 0..=10"),
+                        None => return err("bad_args", "width_m must be a number"),
+                    },
+                    Some(_) => return err("bad_args", "width_m must be a number"),
+                };
+                let enabled = match obj.get("enabled") {
+                    None => None,
+                    Some(Value::Bool(b)) => Some(*b),
+                    Some(_) => return err("bad_args", "enabled must be a boolean"),
+                };
+                let new_sidewalk = if enabled == Some(false) {
+                    Some(0.0)
+                } else if let Some(w) = width_m {
+                    Some(w)
+                } else if enabled == Some(true) {
+                    Some(2.5)
+                } else {
+                    None
+                };
+                let mut next = self.core.clone();
+                if let Some(v) = new_sidewalk {
+                    next.roads[idx].sidewalk_m = v;
+                }
+                let result = next.roads[idx].to_value();
+                self.commit(next);
+                Ok(result)
+            }
+
+            "road.set_trees" => {
+                let id = require_id(obj)?;
+                let idx = match road_index(&self.core.roads, &id) {
+                    Some(i) => i,
+                    None => return err("road_not_found", format!("road {} not found", id)),
+                };
+                let has_enabled = obj.contains_key("enabled");
+                let has_spacing = obj.contains_key("spacing_m");
+                if !has_enabled && !has_spacing {
+                    return err(
+                        "bad_args",
+                        "road.set_trees needs enabled or spacing_m",
+                    );
+                }
+                let enabled = match obj.get("enabled") {
+                    None => None,
+                    Some(Value::Bool(b)) => Some(*b),
+                    Some(_) => return err("bad_args", "enabled must be a boolean"),
+                };
+                let spacing = match obj.get("spacing_m") {
+                    None => None,
+                    Some(Value::Number(n)) => match n.as_f64().filter(|x| x.is_finite()) {
+                        Some(x) if x > 0.0 => Some(x),
+                        _ => return err("bad_args", "spacing_m must be a number > 0"),
+                    },
+                    Some(_) => return err("bad_args", "spacing_m must be a number > 0"),
+                };
+                let mut next = self.core.clone();
+                {
+                    let r = &mut next.roads[idx];
+                    if let Some(v) = enabled {
+                        r.trees_enabled = v;
+                    }
+                    if let Some(v) = spacing {
+                        r.trees_spacing_m = v;
+                    }
+                }
+                let result = next.roads[idx].to_value();
+                self.commit(next);
+                Ok(result)
+            }
+
+            "road.set_material" => {
+                let id = require_id(obj)?;
+                let idx = match road_index(&self.core.roads, &id) {
+                    Some(i) => i,
+                    None => return err("road_not_found", format!("road {} not found", id)),
+                };
+                let material = match obj.get("material") {
+                    None => return err("bad_args", "material is required"),
+                    Some(Value::String(s)) => match Material::parse(s) {
+                        Some(m) => m,
+                        None => {
+                            return err(
+                                "invalid_material",
+                                "material must be asphalt, concrete, cobble or gravel",
+                            )
+                        }
+                    },
+                    Some(_) => return err("bad_args", "material must be a string"),
+                };
+                let mut next = self.core.clone();
+                next.roads[idx].material = material;
+                let result = next.roads[idx].to_value();
+                self.commit(next);
+                Ok(result)
+            }
+
+            "road.set_level" => {
+                let id = require_id(obj)?;
+                let idx = match road_index(&self.core.roads, &id) {
+                    Some(i) => i,
+                    None => return err("road_not_found", format!("road {} not found", id)),
+                };
+                let level = match obj.get("level") {
+                    None => return err("bad_args", "level is required"),
+                    Some(Value::String(s)) => match Level::parse(s) {
+                        Some(l) => l,
+                        None => {
+                            return err("invalid_level", "level must be small, medium or large")
+                        }
+                    },
+                    Some(_) => return err("bad_args", "level must be a string"),
+                };
+                let mut next = self.core.clone();
+                next.roads[idx].level = level;
+                let result = next.roads[idx].to_value();
+                self.commit(next);
+                Ok(result)
+            }
+
+            "road.set_reserve" => {
+                let id = require_id(obj)?;
+                let idx = match road_index(&self.core.roads, &id) {
+                    Some(i) => i,
+                    None => return err("road_not_found", format!("road {} not found", id)),
+                };
+                let reserve_m = match obj.get("reserve_m") {
+                    None => return err("bad_args", "reserve_m is required"),
+                    Some(Value::Number(n)) => match n.as_f64().filter(|x| x.is_finite()) {
+                        Some(x) if (0.0..=20.0).contains(&x) => x,
+                        _ => return err("invalid_reserve", "reserve_m must be in 0..=20"),
+                    },
+                    Some(_) => return err("bad_args", "reserve_m must be a number"),
+                };
+                let mut next = self.core.clone();
+                next.roads[idx].reserve_m = reserve_m;
+                let result = next.roads[idx].to_value();
+                self.commit(next);
+                Ok(result)
+            }
+
+            "road.forecast" => match obj.get("id") {
+                None => {
+                    let roads_list: Vec<Value> = self
+                        .core
+                        .roads
+                        .iter()
+                        .map(|r| {
+                            obey!(
+                                ("forecast", r.forecast().to_value()),
+                                ("id", Value::String(r.id.clone())),
+                            )
+                        })
+                        .collect();
+                    let projects_list: Vec<Value> = self
+                        .core
+                        .projects
+                        .iter()
+                        .map(|p| {
+                            obey!(
+                                (
+                                    "forecast",
+                                    roads::project_forecast(p, &self.core.roads).to_value()
+                                ),
+                                ("id", Value::String(p.id.clone())),
+                            )
+                        })
+                        .collect();
+                    Ok(obey!(
+                        ("projects", Value::Array(projects_list)),
+                        ("roads", Value::Array(roads_list)),
+                    ))
+                }
+                Some(Value::String(s)) if !s.is_empty() => {
+                    match self.core.roads.iter().find(|r| &r.id == s) {
+                        Some(r) => Ok(r.forecast().to_value()),
+                        None => err("road_not_found", format!("road {} not found", s)),
+                    }
+                }
+                Some(_) => err("bad_args", "id must be a non-empty string"),
+            },
+
+            "road.delete" => {
+                let id = require_id(obj)?;
+                let idx = match road_index(&self.core.roads, &id) {
+                    Some(i) => i,
+                    None => return err("road_not_found", format!("road {} not found", id)),
+                };
+                let mut next = self.core.clone();
+                let removed = next.roads.remove(idx);
+                for p in next.projects.iter_mut() {
+                    p.road_ids.retain(|x| x != &removed.id);
+                }
+                if next.selection.as_deref() == Some(removed.id.as_str()) {
+                    next.selection = None;
+                }
+                self.commit(next);
+                Ok(obey!(("deleted", Value::String(removed.id))))
+            }
+
+            "road.select" => {
+                let id = require_id(obj)?;
+                let road = match self.core.roads.iter().find(|r| r.id == id) {
+                    Some(r) => r.clone(),
+                    None => return err("road_not_found", format!("road {} not found", id)),
+                };
+                let mut next = self.core.clone();
+                next.selection = Some(id);
+                let result = road.to_value();
+                self.commit(next);
+                Ok(result)
+            }
+
+            "project.create" => {
+                let name = match obj.get("name") {
+                    None => String::from("project"),
+                    Some(Value::String(s)) if !s.is_empty() => s.clone(),
+                    _ => return err("bad_args", "name must be a non-empty string"),
+                };
+                let pid = next_project_id(&self.core.projects);
+                let project = Project {
+                    id: pid,
+                    name,
+                    road_ids: Vec::new(),
+                    state: String::from("draft"),
+                };
+                let mut next = self.core.clone();
+                next.projects.push(project.clone());
+                let result = project.to_value(&next.roads);
+                self.commit(next);
+                Ok(result)
+            }
+
+            "project.list" => Ok(obey!(
+                ("projects", Value::Array(self.core.projects_values()))
+            )),
+
+            "project.forecast" => match obj.get("id") {
+                None => {
+                    let list: Vec<Value> = self
+                        .core
+                        .projects
+                        .iter()
+                        .map(|p| {
+                            obey!(
+                                (
+                                    "forecast",
+                                    roads::project_forecast(p, &self.core.roads).to_value()
+                                ),
+                                ("id", Value::String(p.id.clone())),
+                            )
+                        })
+                        .collect();
+                    Ok(obey!(("projects", Value::Array(list))))
+                }
+                Some(Value::String(s)) if !s.is_empty() => {
+                    match self.core.projects.iter().find(|p| &p.id == s) {
+                        Some(p) => Ok(obey!(
+                            (
+                                "forecast",
+                                roads::project_forecast(p, &self.core.roads).to_value()
+                            ),
+                            ("id", Value::String(p.id.clone())),
+                        )),
+                        None => err("project_not_found", format!("project {} not found", s)),
+                    }
+                }
+                Some(_) => err("bad_args", "id must be a non-empty string"),
+            },
 
             "timeline.play" => {
                 let mut next = self.core.clone();
@@ -923,8 +1587,90 @@ impl State {
                 Ok(obey!(("frames", inum(frames))))
             }
 
+            "bench.rebuild" => {
+                let samples = if obj.contains_key("samples") {
+                    match get_int(obj, "samples") {
+                        Some(v) if (1..=100_000).contains(&v) => v,
+                        _ => return err("bad_args", "samples must be an integer in 1..=100000"),
+                    }
+                } else {
+                    30
+                };
+                Ok(obey!(("samples", inum(samples))))
+            }
+
             _ => err("unknown_cmd", format!("unknown command: {}", cmd)),
         }
+    }
+
+    /// Validate geometry + all optional `road.place` overrides against the
+    /// current preset and build the new road + next state without committing.
+    /// Any error leaves `base` untouched.
+    fn build_place_road(
+        base: &CoreState,
+        geometry: Geometry,
+        obj: &Map<String, Value>,
+    ) -> Result<(Road, CoreState), (String, String)> {
+        let road_id = next_road_id(&base.roads);
+        let preset = roads::preset_config(&base.road_preset);
+        let lanes = match obj.get("lanes") {
+            Some(v) => roads::parse_lanes_value(v, &road_id)?,
+            None => preset.lane_list(&road_id),
+        };
+        let level = match roads::parse_level_field(obj)? {
+            Some(v) => v,
+            None => preset.level,
+        };
+        let material = match roads::parse_material_field(obj)? {
+            Some(v) => v,
+            None => preset.material,
+        };
+        let sidewalk_m = match roads::parse_sidewalk_field(obj)? {
+            Some(v) => v,
+            None => preset.sidewalk_m,
+        };
+        let reserve_m = match roads::parse_reserve_field(obj)? {
+            Some(v) => v,
+            None => preset.reserve_m,
+        };
+        let (te, ts) = roads::parse_trees_field(obj)?;
+        let trees_enabled = te.unwrap_or(preset.trees_enabled);
+        let trees_spacing_m = ts.unwrap_or(preset.trees_spacing_m);
+        let project_id = match obj.get("project_id") {
+            None | Some(Value::Null) => base.projects.last().map(|p| p.id.clone()),
+            Some(Value::String(s)) if !s.is_empty() => {
+                if project_index(&base.projects, s).is_none() {
+                    return err("project_not_found", format!("project {} not found", s));
+                }
+                Some(s.clone())
+            }
+            Some(_) => {
+                return err(
+                    "bad_args",
+                    "project_id must be a non-empty string or null",
+                )
+            }
+        };
+        let road = Road {
+            id: road_id,
+            geometry,
+            level,
+            material,
+            lanes,
+            sidewalk_m,
+            reserve_m,
+            trees_enabled,
+            trees_spacing_m,
+            project_id: project_id.clone(),
+        };
+        let mut next = base.clone();
+        next.roads.push(road.clone());
+        if let Some(pid) = project_id {
+            if let Some(pi) = project_index(&next.projects, &pid) {
+                next.projects[pi].road_ids.push(road.id.clone());
+            }
+        }
+        Ok((road, next))
     }
 
     pub fn dispatch(&mut self, cmd_json: &str) -> String {
