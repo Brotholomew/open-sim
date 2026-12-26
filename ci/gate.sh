@@ -865,12 +865,501 @@ else
   fail "CHECK 9 input selftest (windowed InputEvents, all required checks pass, resets to select/paused/default camera)"
 fi
 
+# ---- Check 11: window resize (canvas_items + keep, letterbox bands) --------
+# window.shot resizes the OS window, waits a fixed frame count and captures the
+# viewport texture. Run every shot on a 1920x1080 Xvfb screen so 1024x600,
+# 1600x900 and 1600x1000 all fit.
+rm -f "$OUT/p0_1_window_1280x720.png" "$OUT/p0_1_window_1600x900.png" \
+  "$OUT/p0_1_window_1600x1000.png" "$OUT/p0_1_window_1024x600.png" \
+  "$OUT/p0_1_window_back_1280x720.png" \
+  "$OUT/window_1280.log" "$OUT/window_1600x900.log" \
+  "$OUT/window_1600x1000.log" "$OUT/window_1024x600.log" \
+  "$OUT/window_back_1280.log"
+
+shot_window() {
+  local dims="$1"
+  local outpng="$2"
+  local logfile="$3"
+  xvfb-run -a -s "-screen 0 1920x1080x24" "$GODOT" --path godot \
+    -- window.shot "$dims" "$outpng" > "$logfile" 2>&1
+}
+
+report_shot_rc() {
+  local label="$1"
+  local rc="$2"
+  local logfile="$3"
+  echo "  window.shot $label rc=$rc log=$logfile"
+  if [ "$rc" -ne 0 ]; then
+    echo "--- tail $logfile ---"
+    tail -n 30 "$logfile" 2>/dev/null || true
+    return 1
+  fi
+  return 0
+}
+
+shot_window 1280x720 "$OUT/p0_1_window_1280x720.png" "$OUT/window_1280.log"
+rc_w1280=$?
+shot_window 1600x900 "$OUT/p0_1_window_1600x900.png" "$OUT/window_1600x900.log"
+rc_w1600x900=$?
+shot_window 1600x1000 "$OUT/p0_1_window_1600x1000.png" "$OUT/window_1600x1000.log"
+rc_w1600x1000=$?
+shot_window 1024x600 "$OUT/p0_1_window_1024x600.png" "$OUT/window_1024x600.log"
+rc_w1024x600=$?
+shot_window 1280x720 "$OUT/p0_1_window_back_1280x720.png" "$OUT/window_back_1280.log"
+rc_wback1280=$?
+
+c11_rc_ok=1
+report_shot_rc "1280x720" "$rc_w1280" "$OUT/window_1280.log" || c11_rc_ok=0
+report_shot_rc "1600x900" "$rc_w1600x900" "$OUT/window_1600x900.log" || c11_rc_ok=0
+report_shot_rc "1600x1000" "$rc_w1600x1000" "$OUT/window_1600x1000.log" || c11_rc_ok=0
+report_shot_rc "1024x600" "$rc_w1024x600" "$OUT/window_1024x600.log" || c11_rc_ok=0
+report_shot_rc "back 1280x720" "$rc_wback1280" "$OUT/window_back_1280.log" || c11_rc_ok=0
+
+python3 - "$OUT/p0_1_shell.png" \
+  "$OUT/p0_1_window_1280x720.png" "$OUT/window_1280.log" \
+  "$OUT/p0_1_window_1600x900.png" "$OUT/window_1600x900.log" \
+  "$OUT/p0_1_window_1600x1000.png" "$OUT/window_1600x1000.log" \
+  "$OUT/p0_1_window_1024x600.png" "$OUT/window_1024x600.log" \
+  "$OUT/p0_1_window_back_1280x720.png" "$OUT/window_back_1280.log" <<'PY'
+import hashlib
+import os
+import re
+import struct
+import sys
+import zlib
+
+CLEAR = (18, 22, 29)
+CLEAR_HEX = "#12161D"
+BASELINE_SHA = "23182f6dcbdf33059bdfc0af1e1de69ab5845d9bac3f8c5f9fac4d016bb0fdfa"
+
+WIN_RE = re.compile(
+    r"window\.shot:\s*window=(\d+)x(\d+)\s+image=(\d+)x(\d+)\s+canvas_scale=([0-9]+(?:\.[0-9]+)?)"
+)
+
+
+def fmt_color(c):
+    if c is None:
+        return "<none>"
+    return "#%02X%02X%02X" % c
+
+
+def decode_png(path):
+    with open(path, "rb") as fh:
+        data = fh.read()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError(f"{path}: bad PNG signature")
+    pos = 8
+    w = h = bd = ct = interlace = None
+    idat = bytearray()
+    while pos + 8 <= len(data):
+        length = struct.unpack(">I", data[pos:pos + 4])[0]
+        typ = data[pos + 4:pos + 8]
+        chunk = data[pos + 8:pos + 8 + length]
+        pos += 12 + length
+        if typ == b"IHDR":
+            w, h, bd, ct, _comp, _filt, interlace = struct.unpack(">IIBBBBB", chunk)
+        elif typ == b"IDAT":
+            idat += chunk
+        elif typ == b"IEND":
+            break
+    if w is None or h is None:
+        raise ValueError(f"{path}: missing IHDR")
+    if bd != 8 or ct not in (2, 6):
+        raise ValueError(
+            f"{path}: unsupported PNG format (bit_depth={bd} color_type={ct}); need 8-bit RGB/RGBA"
+        )
+    if interlace != 0:
+        raise ValueError(f"{path}: interlaced PNG unsupported")
+    raw = zlib.decompress(bytes(idat))
+    bpp = 4 if ct == 6 else 3
+    stride = w * bpp
+    if len(raw) != (stride + 1) * h:
+        raise ValueError(f"{path}: decompressed size {len(raw)} != {(stride + 1) * h}")
+    out = bytearray(stride * h)
+    prev = bytearray(stride)
+    rp = 0
+    for y in range(h):
+        ft = raw[rp]
+        rp += 1
+        row = bytearray(raw[rp:rp + stride])
+        rp += stride
+        if ft == 0:
+            pass
+        elif ft == 1:  # Sub
+            for i in range(bpp, stride):
+                row[i] = (row[i] + row[i - bpp]) & 0xFF
+        elif ft == 2:  # Up
+            for i in range(stride):
+                row[i] = (row[i] + prev[i]) & 0xFF
+        elif ft == 3:  # Average
+            for i in range(stride):
+                left = row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((left + prev[i]) >> 1)) & 0xFF
+        elif ft == 4:  # Paeth
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                pa = abs(p - a)
+                pb = abs(p - b)
+                pc = abs(p - c)
+                if pa <= pb and pa <= pc:
+                    pr = a
+                elif pb <= pc:
+                    pr = b
+                else:
+                    pr = c
+                row[i] = (row[i] + pr) & 0xFF
+        else:
+            raise ValueError(f"{path}: invalid PNG filter {ft} on row {y}")
+        out[y * stride:(y + 1) * stride] = row
+        prev = row
+    return w, h, bpp, out
+
+
+def load_image(name, path, expect_w, expect_h, errs):
+    try:
+        size = os.path.getsize(path)
+        w, h, bpp, img = decode_png(path)
+    except Exception as exc:  # noqa: BLE001
+        errs.append(f"{name}: cannot decode PNG {path}: {exc}")
+        return None
+    print(f"  {name}: PNG {w}x{h} bpp={bpp} bytes={size}")
+    if w != expect_w or h != expect_h:
+        errs.append(f"{name}: PNG dimensions {w}x{h} != expected {expect_w}x{expect_h}")
+        return None
+    return (w, h, bpp, img)
+
+
+def diff_images(a, b, label, errs):
+    w1, h1, bpp1, img1 = a
+    w2, h2, bpp2, img2 = b
+    if (w1, h1) != (w2, h2):
+        errs.append(f"{label}: dimension mismatch {w1}x{h1} vs {w2}x{h2}")
+        return None
+    diffs = 0
+    min_x, max_x, min_y, max_y = w1, -1, h1, -1
+    for y in range(h1):
+        ro1 = y * w1 * bpp1
+        ro2 = y * w2 * bpp2
+        if bpp1 == bpp2 and img1[ro1:ro1 + w1 * bpp1] == img2[ro2:ro2 + w2 * bpp2]:
+            continue
+        for x in range(w1):
+            o1 = ro1 + x * bpp1
+            o2 = ro2 + x * bpp2
+            if (
+                img1[o1] != img2[o2]
+                or img1[o1 + 1] != img2[o2 + 1]
+                or img1[o1 + 2] != img2[o2 + 2]
+            ):
+                diffs += 1
+                if x < min_x:
+                    min_x = x
+                if x > max_x:
+                    max_x = x
+                if y < min_y:
+                    min_y = y
+                if y > max_y:
+                    max_y = y
+    bbox = (min_x, max_x, min_y, max_y) if diffs else None
+    return diffs, bbox
+
+
+def region_nonbg(image, x0, x1, y0, y1):
+    w, h, bpp, img = image
+    x0 = max(0, x0)
+    x1 = min(w - 1, x1)
+    y0 = max(0, y0)
+    y1 = min(h - 1, y1)
+    if x1 < x0 or y1 < y0:
+        return 0
+    c0, c1, c2 = CLEAR
+    count = 0
+    for y in range(y0, y1 + 1):
+        row = y * w * bpp
+        for x in range(x0, x1 + 1):
+            o = row + x * bpp
+            if img[o] != c0 or img[o + 1] != c1 or img[o + 2] != c2:
+                count += 1
+    return count
+
+
+def scan_band(image, y0, y1):
+    w, h, bpp, img = image
+    first = None
+    uniform = True
+    nonbg = 0
+    sample_colors = set()
+    for y in range(y0, y1 + 1):
+        row = y * w * bpp
+        for x in range(w):
+            o = row + x * bpp
+            c = (img[o], img[o + 1], img[o + 2])
+            if first is None:
+                first = c
+            elif c != first:
+                uniform = False
+            if c != CLEAR:
+                nonbg += 1
+            if len(sample_colors) < 8:
+                sample_colors.add(c)
+    return first, uniform, nonbg, sample_colors
+
+
+def check_window_log(name, path, exp_w, exp_h, exp_scale, errs):
+    try:
+        with open(path, "r", errors="replace") as fh:
+            text = fh.read()
+    except Exception as exc:  # noqa: BLE001
+        errs.append(f"{name}: cannot read log {path}: {exc}")
+        return
+    lines = [ln.strip() for ln in text.splitlines() if "window.shot:" in ln]
+    if not lines:
+        errs.append(f"{name}: no 'window.shot:' stdout line in {path}")
+        return
+    matches = WIN_RE.findall(text)
+    if not matches:
+        errs.append(f"{name}: malformed window.shot line: {lines[-1]!r}")
+        return
+    for m in matches:
+        ww, wh, iw, ih, sc = m
+        print(
+            f"  {name} line: window={ww}x{wh} image={iw}x{ih} canvas_scale={sc} "
+            f"(expected window={exp_w}x{exp_h} image={exp_w}x{exp_h} scale={exp_scale:g})"
+        )
+        if int(ww) != exp_w or int(wh) != exp_h:
+            errs.append(f"{name}: reported window={ww}x{wh}, expected {exp_w}x{exp_h}")
+        if int(iw) != exp_w or int(ih) != exp_h:
+            errs.append(f"{name}: reported image={iw}x{ih}, expected {exp_w}x{exp_h}")
+        if abs(float(sc) - exp_scale) > 1e-3:
+            errs.append(f"{name}: reported canvas_scale={sc}, expected {exp_scale}")
+
+
+def main():
+    (
+        base_path,
+        img_1280_path, log_1280_path,
+        img_1600x900_path, log_1600x900_path,
+        img_1600x1000_path, log_1600x1000_path,
+        img_1024x600_path, log_1024x600_path,
+        img_back_path, log_back_path,
+    ) = sys.argv[1:12]
+
+    errs = []
+
+    # 6. Committed baseline sha256: fail visibly (report observed) if changed.
+    try:
+        with open(base_path, "rb") as fh:
+            base_sha = hashlib.sha256(fh.read()).hexdigest()
+        print(f"  baseline {base_path}: sha256={base_sha}")
+        if base_sha != BASELINE_SHA:
+            errs.append(
+                f"baseline {base_path} sha256 {base_sha} != committed baseline {BASELINE_SHA}"
+            )
+    except Exception as exc:  # noqa: BLE001
+        errs.append(f"baseline {base_path}: cannot read/hash: {exc}")
+
+    base = load_image("baseline p0_1_shell.png", base_path, 1280, 720, errs)
+
+    # Validate the parsed window.shot stdout line for each run.
+    check_window_log("1280x720", log_1280_path, 1280, 720, 1.0, errs)
+    check_window_log("1600x900", log_1600x900_path, 1600, 900, 1.25, errs)
+    check_window_log("1600x1000", log_1600x1000_path, 1600, 1000, 1.25, errs)
+    check_window_log("1024x600", log_1024x600_path, 1024, 600, 0.8, errs)
+    check_window_log("back 1280x720", log_back_path, 1280, 720, 1.0, errs)
+
+    # 1. 1280x720 window.shot must decode to the exact baseline pixels.
+    img_1280 = load_image("window 1280x720", img_1280_path, 1280, 720, errs)
+    if base is not None and img_1280 is not None:
+        res = diff_images(base, img_1280, "1280x720 vs baseline", errs)
+        if res is not None:
+            diffs, bbox = res
+            print(f"  1280x720 diff vs p0_1_shell.png: {diffs} differing pixels")
+            if diffs != 0:
+                bbox_s = f" (bbox x {bbox[0]}..{bbox[1]} y {bbox[2]}..{bbox[3]})" if bbox else ""
+                errs.append(
+                    f"window 1280x720 differs from baseline p0_1_shell.png by {diffs} pixels{bbox_s}"
+                )
+
+    # 2. 1600x900 exact 16:9 at scale 1.25: UI must fill the window.
+    # Scaled top-bar save/menu live at x_logical 1158..1270 -> x 1447..1588,
+    # y_logical 10..34 -> y 12..42; check x>=1300, y<60 (also includes the
+    # full-width panel fill/buttons). Scaled status-line right `cmd:` text lives
+    # at x_logical ~1200..1268 -> x ~1500..1585, y_logical ~699..711 -> y ~874..889;
+    # check x>=1400, y>=850. Both regions are pure clear colour in the buggy build.
+    img_1600x900 = load_image("window 1600x900", img_1600x900_path, 1600, 900, errs)
+    if img_1600x900 is not None:
+        top_n = region_nonbg(img_1600x900, 1300, 1599, 0, 59)
+        botright_n = region_nonbg(img_1600x900, 1400, 1599, 850, 899)
+        print(
+            f"  1600x900 region x=1300..1599 y=0..59 "
+            f"(scaled top-bar save/menu): non-bg={top_n}"
+        )
+        print(
+            f"  1600x900 region x=1400..1599 y=850..899 "
+            f"(scaled status-line cmd right): non-bg={botright_n}"
+        )
+        if top_n <= 0:
+            errs.append(
+                "1600x900 region x>=1300, y<60 has 0 non-background pixels "
+                "(expected scaled top-bar save/menu)"
+            )
+        if botright_n <= 0:
+            errs.append(
+                "1600x900 region x>=1400, y>=850 has 0 non-background pixels "
+                "(expected scaled status-line cmd right)"
+            )
+
+    # 3. 1600x1000 width-limited scale 1.25 -> content 1600x900 centred,
+    # 50px top/bottom letterbox bands (rows y 0..49 and y 950..999).
+    img_1600x1000 = load_image("window 1600x1000", img_1600x1000_path, 1600, 1000, errs)
+    if img_1600x1000 is not None:
+        for band_name, by0, by1 in (("top", 0, 49), ("bottom", 950, 999)):
+            first, uniform, nonbg, samples = scan_band(img_1600x1000, by0, by1)
+            sample_s = [fmt_color(c) for c in sorted(samples)]
+            print(
+                f"  1600x1000 {band_name} band y={by0}..{by1}: "
+                f"uniform={uniform} color={fmt_color(first)} rgb={first} "
+                f"non-bg={nonbg} sample_colors={sample_s}"
+            )
+            if first is None:
+                errs.append(f"1600x1000 {band_name} band y={by0}..{by1} is empty")
+                continue
+            if not uniform:
+                errs.append(
+                    f"1600x1000 {band_name} band y={by0}..{by1} is not one uniform colour "
+                    f"(samples {sample_s})"
+                )
+            if first != CLEAR:
+                errs.append(
+                    f"1600x1000 {band_name} band colour {fmt_color(first)} rgb={first} "
+                    f"!= clear {CLEAR_HEX} rgb={CLEAR}"
+                )
+            if nonbg != 0:
+                errs.append(
+                    f"1600x1000 {band_name} band y={by0}..{by1} has {nonbg} "
+                    f"non-background pixels (expected 0)"
+                )
+        # Content rows y=50..949: scaled top bar y_logical 0..44 -> y 50..105
+        # and status line y_logical 692..720 -> y 915..950. Extra sub-counts
+        # printed for diagnosis; the assertion is on x>=1300, y=50..949.
+        content_n = region_nonbg(img_1600x1000, 1300, 1599, 50, 949)
+        top_content_n = region_nonbg(img_1600x1000, 1300, 1599, 50, 110)
+        bot_content_n = region_nonbg(img_1600x1000, 1300, 1599, 900, 949)
+        print(
+            f"  1600x1000 content x=1300..1599 y=50..949: non-bg={content_n} "
+            f"(top y=50..110: {top_content_n}, bottom y=900..949: {bot_content_n})"
+        )
+        if content_n <= 0:
+            errs.append(
+                "1600x1000 content region x>=1300, y=50..949 has 0 non-background pixels "
+                "(expected scaled chrome)"
+            )
+
+    # 4. 1024x600 scale min(1024/1280, 600/720)=0.8 -> content 1024x576
+    # centred vertically, 12px top/bottom bands (rows y 0..11 and y 588..599).
+    img_1024x600 = load_image("window 1024x600", img_1024x600_path, 1024, 600, errs)
+    if img_1024x600 is not None:
+        for band_name, by0, by1 in (("top", 0, 11), ("bottom", 588, 599)):
+            first, uniform, nonbg, samples = scan_band(img_1024x600, by0, by1)
+            sample_s = [fmt_color(c) for c in sorted(samples)]
+            print(
+                f"  1024x600 {band_name} band y={by0}..{by1}: "
+                f"uniform={uniform} color={fmt_color(first)} rgb={first} "
+                f"non-bg={nonbg} sample_colors={sample_s}"
+            )
+            if first is None:
+                errs.append(f"1024x600 {band_name} band y={by0}..{by1} is empty")
+                continue
+            if not uniform:
+                errs.append(
+                    f"1024x600 {band_name} band y={by0}..{by1} is not one uniform colour "
+                    f"(samples {sample_s})"
+                )
+            if first != CLEAR:
+                errs.append(
+                    f"1024x600 {band_name} band colour {fmt_color(first)} rgb={first} "
+                    f"!= clear {CLEAR_HEX} rgb={CLEAR}"
+                )
+            if nonbg != 0:
+                errs.append(
+                    f"1024x600 {band_name} band y={by0}..{by1} has {nonbg} "
+                    f"non-background pixels (expected 0)"
+                )
+        # Scaled layout: y_content = 12 + 0.8 * y_logical.
+        # Timeline bar y_logical 612..692 -> y 501.6..565.6; status line
+        # y_logical 692..720 -> y 565.6..588. Band y=560..587 therefore covers
+        # the bottom of the scaled timeline bar (solid C_PANEL fill) plus the
+        # scaled status line (border + text), both missing in the buggy build.
+        bottom_n = region_nonbg(img_1024x600, 0, 1023, 560, 587)
+        print(
+            f"  1024x600 bottom content x=0..1023 y=560..587 "
+            f"(scaled timeline bar bottom + status line): non-bg={bottom_n}"
+        )
+        if bottom_n <= 0:
+            errs.append(
+                "1024x600 bottom content rows y=560..587 have 0 non-background pixels "
+                "(expected scaled timeline bar + status line)"
+            )
+        # Project panel x_logical 960..1280 -> x 768..1024; panel
+        # y_logical 44..612 -> y 47.2..501.6. Check columns just inside the
+        # right edge (x=1000..1023) inside that vertical span (y=48..501),
+        # which are solid C_PANEL fill when the right edge is not clipped.
+        right_n = region_nonbg(img_1024x600, 1000, 1023, 48, 501)
+        print(
+            f"  1024x600 right edge columns x=1000..1023 y=48..501 "
+            f"(Project panel): non-bg={right_n}"
+        )
+        if right_n <= 0:
+            errs.append(
+                "1024x600 right edge columns x>=1000 y=48..501 have 0 non-background pixels "
+                "(expected Project panel edge not clipped)"
+            )
+
+    # 5. 1280x720 after resizes must still equal the baseline (no drift).
+    img_back = load_image(
+        "window back 1280x720", img_back_path, 1280, 720, errs
+    )
+    if base is not None and img_back is not None:
+        res = diff_images(base, img_back, "back 1280x720 vs baseline", errs)
+        if res is not None:
+            diffs, bbox = res
+            print(f"  1280x720 back diff vs p0_1_shell.png: {diffs} differing pixels")
+            if diffs != 0:
+                bbox_s = f" (bbox x {bbox[0]}..{bbox[1]} y {bbox[2]}..{bbox[3]})" if bbox else ""
+                errs.append(
+                    f"window back 1280x720 differs from baseline p0_1_shell.png "
+                    f"by {diffs} pixels{bbox_s} (drift after resizes)"
+                )
+
+    if errs:
+        for e in errs:
+            print(f"  error: {e}")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
+PY
+py_rc=$?
+if [ "$c11_rc_ok" -eq 0 ]; then
+  echo "  error: one or more window.shot invocations exited non-zero (see tails above)"
+fi
+if [ "$c11_rc_ok" -eq 1 ] && [ "$py_rc" -eq 0 ]; then
+  pass "CHECK 11 window resize (canvas_items+keep: 1280x720 diff=0, 1600x900 fills, 1600x1000/1024x600 letterbox bands clear, resize round-trip diff=0, baseline sha ok)"
+else
+  fail "CHECK 11 window resize (canvas_items+keep: 1280x720 diff=0, 1600x900 fills, 1600x1000/1024x600 letterbox bands clear, resize round-trip diff=0, baseline sha ok)"
+fi
+
 # ---- Check 10 (criterion 9): no ERROR / SCRIPT ERROR in any Godot log ------
 logs=()
 for f in "$OUT/import.log" "$OUT/run1.log" "$OUT/run2.log" "$OUT/unknown.log" \
   "$OUT/step.log" "$OUT/save.log" "$OUT/load.log" "$OUT/shot.log" \
   "$OUT/view.log" "$OUT/measure.log" "$OUT/input_selftest.log" \
-  "$OUT/import_retry.log"; do
+  "$OUT/window_1280.log" "$OUT/window_1600x900.log" \
+  "$OUT/window_1600x1000.log" "$OUT/window_1024x600.log" \
+  "$OUT/window_back_1280.log" "$OUT/import_retry.log"; do
   if [ -f "$f" ]; then
     logs+=("$f")
   fi
