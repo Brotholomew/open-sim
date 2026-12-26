@@ -1,7 +1,7 @@
 extends Node
 ## Agent CLI: handles arguments after `--`, processed left to right, then quits.
 ##   input.selftest <out.json> | run <script.json> | dump <out.json> |
-##   shot <out.png> | save <path> | load <path> | seed <n>
+##   shot <out.png> | window.shot <W>x<H> <out.png> | save <path> | load <path> | seed <n>
 ## With no user args it does nothing so the interactive shell stays up.
 ## On failure it prints a plain message to stderr and quits with code 1 without
 ## processing further arguments.
@@ -122,6 +122,57 @@ func _process_args(args: PackedStringArray) -> void:
 				if serr != OK:
 					_fail("shot: cannot write %s (error %d)" % [png_path, serr])
 					return
+			"window.shot":
+				if i >= args.size():
+					_fail("window.shot: missing size and output path (usage: window.shot <W>x<H> <out.png>)")
+					return
+				if i + 1 >= args.size():
+					_fail("window.shot: missing output path (usage: window.shot <W>x<H> <out.png>)")
+					return
+				var size_text: String = args[i]
+				var wshot_arg: String = args[i + 1]
+				i += 2
+				var size_parts: PackedStringArray = size_text.split("x")
+				if size_parts.size() != 2 or not size_parts[0].is_valid_int() or not size_parts[1].is_valid_int():
+					_fail("window.shot: invalid size '%s' (expected <W>x<H>)" % size_text)
+					return
+				var wshot_w: int = int(size_parts[0])
+				var wshot_h: int = int(size_parts[1])
+				if wshot_w <= 0 or wshot_h <= 0:
+					_fail("window.shot: size must be positive: '%s'" % size_text)
+					return
+				var wshot_path: String = str(Dispatcher.resolve_path(wshot_arg))
+				if not _ensure_parent_dir(wshot_path, "window.shot"):
+					return
+				DisplayServer.window_set_size(Vector2i(wshot_w, wshot_h))
+				# Fixed deterministic wait: let the X resize land and the frame redraw.
+				await get_tree().process_frame
+				await get_tree().process_frame
+				await get_tree().process_frame
+				await get_tree().process_frame
+				await RenderingServer.frame_post_draw
+				await RenderingServer.frame_post_draw
+				var wshot_win: Vector2i = DisplayServer.window_get_size()
+				var wshot_vp: Viewport = get_viewport()
+				if wshot_vp == null:
+					_fail("window.shot: no viewport")
+					return
+				var wshot_tex: ViewportTexture = wshot_vp.get_texture()
+				if wshot_tex == null:
+					_fail("window.shot: viewport texture unavailable")
+					return
+				var wshot_img: Image = wshot_tex.get_image()
+				if wshot_img == null:
+					_fail("window.shot: viewport image unavailable")
+					return
+				var wshot_iw: int = wshot_img.get_width()
+				var wshot_ih: int = wshot_img.get_height()
+				var wshot_serr: int = int(wshot_img.save_png(wshot_path))
+				if wshot_serr != OK:
+					_fail("window.shot: cannot write %s (error %d)" % [wshot_path, wshot_serr])
+					return
+				var wshot_scale: float = min(float(wshot_win.x) / 1280.0, float(wshot_win.y) / 720.0)
+				print("window.shot: window=%dx%d image=%dx%d canvas_scale=%s" % [wshot_win.x, wshot_win.y, wshot_iw, wshot_ih, str(wshot_scale)])
 			"save":
 				if i >= args.size():
 					_fail("save: missing file path")
