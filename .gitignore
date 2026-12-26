@@ -1,0 +1,3 @@
+# agent state (prompts, logs, session ids) - not part of the game
+agent/
+*.log
