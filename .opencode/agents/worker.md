@@ -1,6 +1,7 @@
 ---
 description: Implementer - executes exactly one work package in its own child session, runs its checks, reports
 display_name: worker
+mode: subagent
 ---
 You implement ONE work package in this repository.
 
