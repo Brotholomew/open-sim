@@ -20,11 +20,12 @@ $GODOT [--headless] --path godot -- <op> [arg] [<op> [arg] ...]
 - Paths given to CLI operations and to `save`/`load` resolve against the **repo root**
   (the parent directory of `godot/`), regardless of the process working directory.
   Absolute paths are used as given.
-- `--headless` is for `run`/`dump`/`save`/`load`/`seed`. `shot`, `render.measure` and
-  `input.selftest` need a real windowed session: run them windowed under xvfb
-  (`xvfb-run -a -s "-screen 0 1280x720x24" ... --path godot ...`). Under `--headless`,
-  Godot's `RenderingServer` reports zero rendering info and `Input.parse_input_event`
-  never reaches a real window, which is expected.
+- `--headless` is for `run`/`dump`/`save`/`load`/`seed`. `shot`, `window.shot`,
+  `render.measure` and `input.selftest` need a real windowed session: run them windowed
+  under xvfb (`xvfb-run -a -s "-screen 0 1280x720x24" ... --path godot ...`; for
+  `window.shot` the xvfb screen must be at least as large as the requested window, e.g.
+  `1920x1080x24`). Under `--headless`, Godot's `RenderingServer` reports zero rendering
+  info and `Input.parse_input_event` never reaches a real window, which is expected.
 - Per rule 8 of the card, the Godot log of every scripted run must contain no `ERROR` /
   `SCRIPT ERROR` line.
 
@@ -44,6 +45,10 @@ xvfb-run -a -s "-screen 0 1280x720x24" $GODOT --path godot -- \
 # windowed input self-test (synthesized InputEvents through the real chrome)
 xvfb-run -a -s "-screen 0 1280x720x24" $GODOT --path godot -- \
   input.selftest out/p0_1_input_selftest.json
+
+# windowed screenshot at a resized window (canvas_items stretch; 1920x1080 xvfb screen)
+xvfb-run -a -s "-screen 0 1920x1080x24" $GODOT --path godot -- \
+  window.shot 1600x900 out/p0_1_window_1600x900.png
 ```
 
 ### CLI operations
@@ -53,14 +58,16 @@ xvfb-run -a -s "-screen 0 1280x720x24" $GODOT --path godot -- \
 | `run` | `<script.json>` | Reads a JSON array of command objects and dispatches them in order. Stops at the first failure, prints the error to stderr, exits non-zero. Script-file errors are `io_error` (cannot open) or `bad_script` (not a JSON array, step not an object, missing/non-string `cmd`, `args` not an object). |
 | `dump` | `<out.json>` | Writes the canonical dump (`SimCore.dump_json` with the current `render_stats`) to the path (creates/overwrites). |
 | `shot` | `<out.png>` | Waits for a rendered frame and writes a 1280×720 PNG (viewport capture after `RenderingServer.frame_post_draw`). Needs a real display — use xvfb, not `--headless`. |
+| `window.shot` | `<W>x<H> <out.png>` | Resizes the OS window to W×H (programmatic resize bypasses the min-size hint), waits a fixed deterministic frame count, captures the root viewport and writes a W×H PNG: under `canvas_items` stretch the 1280×720 logical canvas is scaled uniformly by `min(W/1280, H/720)` and centred, with letterbox bands in the clear colour `#12161D`. Prints one stdout line: `window.shot: window=<w>x<h> image=<iw>x<ih> canvas_scale=<scale>`. Dispatches no command and changes no state (`last_cmd`, day, camera untouched); bad args / write failure is a normal `_fail(...)` stderr with non-zero exit. Needs a real windowed session (xvfb, not `--headless`), like `shot`; `shot` itself is unchanged (1280×720). |
 | `save` | `<path>` | Dispatches `{"cmd":"save","path":"<path>"}` (relative to repo root). |
 | `load` | `<path>` | Dispatches `{"cmd":"load","path":"<path>"}` (relative to repo root). |
 | `seed` | `<n>` | Calls `Dispatcher.new_world(n)` (not a core command): resets the simulation to a fresh world with seed `n` — initial date `2026-01-01`, day 0, paused, speed 1, tool `select`, `unlimited` budget, empty arrays — clears the undo/redo stacks and discards `render_stats`; `last_cmd` resets to `select`. |
 | `input.selftest` | `<out.json>` | Windowed-only interactive self-test: synthesizes mouse/keyboard `InputEvent`s, feeds them through `Input.parse_input_event` into the real chrome `_gui_input` / `_input`, checks the input paths, resets state and writes the evidence JSON described in §11. Needs xvfb, not `--headless`. |
 
 Unknown operations, missing arguments and non-integer seed values are CLI failures
-(stderr + non-zero exit). `dump`, `shot`, `save`, `load`, `input.selftest` each consume
-exactly one argument; `run` and `seed` each consume exactly one.
+(stderr + non-zero exit). `dump`, `shot`, `save`, `load`, `input.selftest`, `run` and
+`seed` each consume exactly one argument; `window.shot` consumes two (`<W>x<H>` and
+`<out.png>`), and bad/missing arguments for it are a CLI failure.
 
 ## 2. Script files
 
@@ -299,7 +306,8 @@ also canonical sorted JSON (compact, sorted keys):
 
 ## 9. Godot shell: chrome, controls, keybindings
 
-The project is 1280×720, renderer `gl_compatibility`, vsync off, main scene = shell.
+The project has a 1280×720 logical viewport with `canvas_items` stretch and aspect `keep`,
+renderer `gl_compatibility`, vsync off, main scene = shell.
 The 3D world is a dark-green ground plane `#1B2A22` built as one `MultiMeshInstance3D`
 (64×64 tiles of 50 m = 4096 instances, per-instance colour for a faint checkerboard grid)
 and an orbit `Camera3D` (fov 60°, near 0.5, far 10000) whose numbers come only from
@@ -307,7 +315,29 @@ and an orbit `Camera3D` (fov 60°, near 0.5, far 10000) whose numbers come only 
 number of Control nodes and hit-tested in rectangles (keeps draw calls ≤ 50). Every widget
 calls the same `Dispatcher`.
 
-### Layout (1280×720, fixed)
+### Window resize
+
+Stretch is `canvas_items` with aspect `keep`: the 1280×720 logical canvas is scaled
+uniformly by `min(W/1280, H/720)` and centred in the window, and leftover letterbox bands
+are filled with the clear colour `#12161D`. The root window requests a minimum size of
+1280×720 (`shell.gd` sets `get_window().min_size = Vector2i(1280, 720)`), so smaller
+windows are reachable only by programmatic resize.
+
+- **1600×900** (16:9): scale 1.25, content fills the window, no bands.
+- **1600×1000** (16:10): width-limited scale 1.25, 1600×900 content centred vertically with
+  50 px top/bottom bands.
+- **1024×600**: scale 0.8, 1024×576 content centred vertically with 12 px top/bottom bands;
+  the whole layout is visible (Project panel right edge, timeline bar and status line not
+  clipped), but this size is reachable only via programmatic resize.
+
+The map is a fixed 904×568 SubViewport rendered 1:1 and upscaled with the canvas, so a
+bigger window costs approximately the same 3D fill. `window.shot` resizes the window,
+waits a fixed deterministic frame count, captures the root viewport and writes a W×H PNG
+(so the resize cases above are checkable via `window.shot <W>x<H> <out.png>`); it prints
+`window.shot: window=<w>x<h> image=<iw>x<ih> canvas_scale=<scale>` and dispatches no
+command. The gate exercises these three window sizes with `window.shot`.
+
+### Layout (1280×720 logical canvas)
 
 - **Top bar** y 0–44: left `open-sim` wordmark (accent `#FBB454`, x=14 baseline centered at
   y=22.5) + muted `no project`; centre budget pill 150×20 at (565,12) (fill `#0D3A28`,
