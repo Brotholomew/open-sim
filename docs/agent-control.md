@@ -23,8 +23,8 @@ $GODOT [--headless] --path godot -- <op> [arg] [<op> [arg] ...]
 - `--headless` is for `run`/`dump`/`save`/`load`/`seed`. `shot`, `window.shot`,
   `render.measure` and `input.selftest` need a real windowed session: run them windowed
   under xvfb (`xvfb-run -a -s "-screen 0 1280x720x24" ... --path godot ...`; for
-  `window.shot` the xvfb screen must be at least as large as the requested window, e.g.
-  `1920x1080x24`). Under `--headless`, Godot's `RenderingServer` reports zero rendering
+  `window.shot` the xvfb screen must fit the requested window, e.g. `1920x1080x24` covers
+  1600x1000). Under `--headless`, Godot's `RenderingServer` reports zero rendering
   info and `Input.parse_input_event` never reaches a real window, which is expected.
 - Per rule 8 of the card, the Godot log of every scripted run must contain no `ERROR` /
   `SCRIPT ERROR` line.
@@ -58,7 +58,7 @@ xvfb-run -a -s "-screen 0 1920x1080x24" $GODOT --path godot -- \
 | `run` | `<script.json>` | Reads a JSON array of command objects and dispatches them in order. Stops at the first failure, prints the error to stderr, exits non-zero. Script-file errors are `io_error` (cannot open) or `bad_script` (not a JSON array, step not an object, missing/non-string `cmd`, `args` not an object). |
 | `dump` | `<out.json>` | Writes the canonical dump (`SimCore.dump_json` with the current `render_stats`) to the path (creates/overwrites). |
 | `shot` | `<out.png>` | Waits for a rendered frame and writes a 1280×720 PNG (viewport capture after `RenderingServer.frame_post_draw`). Needs a real display — use xvfb, not `--headless`. |
-| `window.shot` | `<W>x<H> <out.png>` | Resizes the OS window to W×H (programmatic resize bypasses the min-size hint), waits a fixed deterministic frame count, captures the root viewport and writes a W×H PNG: under `canvas_items` stretch the 1280×720 logical canvas is scaled uniformly by `min(W/1280, H/720)` and centred, with letterbox bands in the clear colour `#12161D`. Prints one stdout line: `window.shot: window=<w>x<h> image=<iw>x<ih> canvas_scale=<scale>`. Dispatches no command and changes no state (`last_cmd`, day, camera untouched); bad args / write failure is a normal `_fail(...)` stderr with non-zero exit. Needs a real windowed session (xvfb, not `--headless`), like `shot`; `shot` itself is unchanged (1280×720). |
+| `window.shot` | `<W>x<H> <out.png>` | Resizes the OS window to W×H (min_size temporarily cleared and restored for windows below 1280×720), waits a fixed deterministic frame count, then captures the real window content via an Xvfb screen grab (window moved to (0,0), cropped to W×H) and writes a W×H PNG for all sizes: under `canvas_items` stretch the 1280×720 logical canvas is scaled uniformly by `min(W/1280, H/720)` and centred; measured window-level letterbox bands are black `#000000` (the root viewport/clear background is `#12161D`). Prints one stdout line: `window.shot: window=<w>x<h> image=<iw>x<ih> canvas_scale=<scale>`. Dispatches no command and changes no state (`last_cmd`, day, camera untouched); bad args / write failure is a normal `_fail(...)` stderr with non-zero exit. Needs a real windowed session (xvfb, not `--headless`) with the xvfb screen at least as large as the window (e.g. `1920x1080`), like `shot`; `shot` itself is unchanged (1280×720). |
 | `save` | `<path>` | Dispatches `{"cmd":"save","path":"<path>"}` (relative to repo root). |
 | `load` | `<path>` | Dispatches `{"cmd":"load","path":"<path>"}` (relative to repo root). |
 | `seed` | `<n>` | Calls `Dispatcher.new_world(n)` (not a core command): resets the simulation to a fresh world with seed `n` — initial date `2026-01-01`, day 0, paused, speed 1, tool `select`, `unlimited` budget, empty arrays — clears the undo/redo stacks and discards `render_stats`; `last_cmd` resets to `select`. |
@@ -318,22 +318,26 @@ calls the same `Dispatcher`.
 ### Window resize
 
 Stretch is `canvas_items` with aspect `keep`: the 1280×720 logical canvas is scaled
-uniformly by `min(W/1280, H/720)` and centred in the window, and leftover letterbox bands
-are filled with the clear colour `#12161D`. The root window requests a minimum size of
+uniformly by `min(W/1280, H/720)` and centred in the window. Measured window-level
+letterbox bands are black `#000000` (the root viewport/clear background is `#12161D`; the
+bands live outside the root viewport texture). The root window requests a minimum size of
 1280×720 (`shell.gd` sets `get_window().min_size = Vector2i(1280, 720)`), so smaller
-windows are reachable only by programmatic resize.
+windows are reachable only via programmatic resize (`window.shot` temporarily clears and
+restores min_size).
 
 - **1600×900** (16:9): scale 1.25, content fills the window, no bands.
 - **1600×1000** (16:10): width-limited scale 1.25, 1600×900 content centred vertically with
-  50 px top/bottom bands.
-- **1024×600**: scale 0.8, 1024×576 content centred vertically with 12 px top/bottom bands;
-  the whole layout is visible (Project panel right edge, timeline bar and status line not
-  clipped), but this size is reachable only via programmatic resize.
+  50 px top/bottom black bands.
+- **1024×600**: scale 0.8, 1024×576 content centred vertically with 12 px top/bottom black
+  bands; the whole layout is visible (Project panel right edge, timeline bar and status line
+  not clipped), but this size is reachable only via programmatic resize / min-size hint
+  temporarily cleared by `window.shot`.
 
 The map is a fixed 904×568 SubViewport rendered 1:1 and upscaled with the canvas, so a
 bigger window costs approximately the same 3D fill. `window.shot` resizes the window,
-waits a fixed deterministic frame count, captures the root viewport and writes a W×H PNG
-(so the resize cases above are checkable via `window.shot <W>x<H> <out.png>`); it prints
+waits a fixed deterministic frame count and captures the real window via an Xvfb screen
+grab (window at (0,0), cropped to W×H), writing a W×H PNG for all sizes (so the resize
+cases above are checkable via `window.shot <W>x<H> <out.png>`); it prints
 `window.shot: window=<w>x<h> image=<iw>x<ih> canvas_scale=<scale>` and dispatches no
 command. The gate exercises these three window sizes with `window.shot`.
 
