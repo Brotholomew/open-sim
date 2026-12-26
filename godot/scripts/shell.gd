@@ -1,0 +1,61 @@
+extends Node
+## Main scene root. Builds the 3D map SubViewport, the custom-drawn chrome and
+## the agent CLI node in code, then pushes sim-core camera state to the world
+## and sim-core view state to the chrome every frame.
+
+const WorldScript = preload("res://scripts/world.gd")
+const ChromeScript = preload("res://scripts/chrome.gd")
+const AgentCliScript = preload("res://scripts/agent_cli.gd")
+
+var _world = null
+var _chrome = null
+
+
+func _ready() -> void:
+	var container := SubViewportContainer.new()
+	container.name = "MapContainer"
+	container.position = Vector2(56.0, 44.0)
+	container.size = Vector2(904.0, 568.0)
+	container.stretch = true
+	container.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(container)
+
+	var sv := SubViewport.new()
+	sv.name = "MapViewport"
+	sv.own_world_3d = true
+	sv.size = Vector2i(904, 568)
+	sv.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	sv.handle_input_locally = false
+	sv.gui_disable_input = true
+	container.add_child(sv)
+
+	_world = WorldScript.new()
+	_world.name = "World"
+	sv.add_child(_world)
+
+	_chrome = ChromeScript.new()
+	_chrome.name = "Chrome"
+	_chrome.position = Vector2.ZERO
+	_chrome.size = Vector2(1280.0, 720.0)
+	_chrome.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(_chrome)
+
+	Dispatcher.set_instance_count(_world.instance_count())
+
+	var cli = AgentCliScript.new()
+	cli.name = "AgentCli"
+	add_child(cli)
+
+
+func _process(_delta: float) -> void:
+	var v: Dictionary = Dispatcher.view()
+	var cam: Dictionary = {}
+	var cam_val = v.get("camera", null)
+	if typeof(cam_val) == TYPE_DICTIONARY:
+		cam = cam_val
+	if _world != null:
+		_world.apply_camera(cam)
+		Dispatcher.set_instance_count(_world.instance_count())
+	if _chrome != null:
+		_chrome.view = v
+		_chrome.queue_redraw()
