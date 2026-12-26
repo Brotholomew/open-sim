@@ -88,10 +88,11 @@ and:
    `godot/addons/sim_core/bin/libsim_gdext.so`.
 
 It prints the API header version, build/stage OK lines and the staged `.so` size.
-Cold `sim-gdext` builds run with `CARGO_BUILD_JOBS` defaulting to 1 (override with
-`CARGO_BUILD_JOBS` if you have headroom; the clean-checkout gate was verified with
-`CARGO_BUILD_JOBS=1` under pve memory pressure), and `ci/build.sh` handles this by
-exporting that default before `cargo build`.
+`ci/build.sh` exports `CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}"` before `cargo build`, so
+cold `sim-gdext` builds default to 1 parallel rustc job. Export `CARGO_BUILD_JOBS` to
+override it when there is headroom (the clean-checkout gate was verified with
+`CARGO_BUILD_JOBS=1` under pve memory pressure). The expanded commands below export the
+same default.
 **`ci/build.sh` does not touch `godot/.godot/`** — the extension-list seed for the first
 import is done by `ci/gate.sh` PREP (see the workaround below).
 
@@ -116,6 +117,9 @@ PY
 cargo clean -p godot-bindings -p godot-core -p godot -p sim-gdext   # only if needed
 
 # 3. Build against the 4.8 API JSON
+# Default to 1 parallel rustc job to fit the shared pve host's memory budget even
+# when other services are resident; override with CARGO_BUILD_JOBS if you have headroom.
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}"
 export GODOT4_GDEXTENSION_JSON="$PWD/build/extension_api.json"
 cargo build --release -p sim-gdext
 sha256sum build/extension_api.json | awk '{print $1}' > build/.api_json.sha256
