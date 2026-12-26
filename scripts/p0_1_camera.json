@@ -1,0 +1,3 @@
+[
+  {"cmd": "camera.set", "target_x": 0.0, "target_z": 0.0, "distance": 240.0, "yaw": 35.0, "pitch": 55.0}
+]

@@ -1,0 +1,15 @@
+[
+  {"cmd": "world.set_seed", "seed": 1},
+  {"cmd": "tool.set", "tool": "road"},
+  {"cmd": "camera.orbit", "yaw_delta": 10.0, "pitch_delta": -5.0},
+  {"cmd": "camera.set", "target_x": 0.0, "target_z": 0.0, "distance": 240.0, "yaw": 35.0, "pitch": 55.0},
+  {"cmd": "timeline.play"},
+  {"cmd": "timeline.speed", "x": 4},
+  {"cmd": "timeline.pause"},
+  {"cmd": "timeline.step", "days": 1},
+  {"cmd": "timeline.set_day", "day": 0},
+  {"cmd": "timeline.speed", "x": 1},
+  {"cmd": "tool.set", "tool": "select"},
+  {"cmd": "select.clear"},
+  {"cmd": "budget.get"}
+]
