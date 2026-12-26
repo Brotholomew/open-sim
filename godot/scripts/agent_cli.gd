@@ -144,8 +144,21 @@ func _process_args(args: PackedStringArray) -> void:
 				var wshot_path: String = str(Dispatcher.resolve_path(wshot_arg))
 				if not _ensure_parent_dir(wshot_path, "window.shot"):
 					return
+				var wshot_win_node: Window = get_window()
+				if wshot_win_node == null:
+					_fail("window.shot: no window")
+					return
+				var wshot_cleared_min: bool = false
+				if wshot_w < 1280 or wshot_h < 720:
+					wshot_win_node.min_size = Vector2i(0, 0)
+					wshot_cleared_min = true
+				wshot_win_node.size = Vector2i(wshot_w, wshot_h)
 				DisplayServer.window_set_size(Vector2i(wshot_w, wshot_h))
-				# Fixed deterministic wait: let the X resize land and the frame redraw.
+				# Fixed deterministic wait: let the Window/OS resize land and the frame redraw.
+				await get_tree().process_frame
+				await get_tree().process_frame
+				await get_tree().process_frame
+				await get_tree().process_frame
 				await get_tree().process_frame
 				await get_tree().process_frame
 				await get_tree().process_frame
@@ -155,24 +168,34 @@ func _process_args(args: PackedStringArray) -> void:
 				var wshot_win: Vector2i = DisplayServer.window_get_size()
 				var wshot_vp: Viewport = get_viewport()
 				if wshot_vp == null:
+					if wshot_cleared_min:
+						wshot_win_node.min_size = Vector2i(1280, 720)
 					_fail("window.shot: no viewport")
 					return
 				var wshot_tex: ViewportTexture = wshot_vp.get_texture()
 				if wshot_tex == null:
+					if wshot_cleared_min:
+						wshot_win_node.min_size = Vector2i(1280, 720)
 					_fail("window.shot: viewport texture unavailable")
 					return
 				var wshot_img: Image = wshot_tex.get_image()
 				if wshot_img == null:
+					if wshot_cleared_min:
+						wshot_win_node.min_size = Vector2i(1280, 720)
 					_fail("window.shot: viewport image unavailable")
 					return
 				var wshot_iw: int = wshot_img.get_width()
 				var wshot_ih: int = wshot_img.get_height()
 				var wshot_serr: int = int(wshot_img.save_png(wshot_path))
 				if wshot_serr != OK:
+					if wshot_cleared_min:
+						wshot_win_node.min_size = Vector2i(1280, 720)
 					_fail("window.shot: cannot write %s (error %d)" % [wshot_path, wshot_serr])
 					return
 				var wshot_scale: float = min(float(wshot_win.x) / 1280.0, float(wshot_win.y) / 720.0)
 				print("window.shot: window=%dx%d image=%dx%d canvas_scale=%s" % [wshot_win.x, wshot_win.y, wshot_iw, wshot_ih, str(wshot_scale)])
+				if wshot_cleared_min:
+					wshot_win_node.min_size = Vector2i(1280, 720)
 			"save":
 				if i >= args.size():
 					_fail("save: missing file path")
