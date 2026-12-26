@@ -88,6 +88,10 @@ and:
    `godot/addons/sim_core/bin/libsim_gdext.so`.
 
 It prints the API header version, build/stage OK lines and the staged `.so` size.
+Cold `sim-gdext` builds run with `CARGO_BUILD_JOBS` defaulting to 2 (set
+`CARGO_BUILD_JOBS=1` if the host is memory-tight; the clean-checkout gate was verified
+with `CARGO_BUILD_JOBS=1` during memory pressure), and `ci/build.sh` handles this by
+exporting that default before `cargo build`.
 **`ci/build.sh` does not touch `godot/.godot/`** — the extension-list seed for the first
 import is done by `ci/gate.sh` PREP (see the workaround below).
 
