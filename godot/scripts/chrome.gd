@@ -1,9 +1,11 @@
 extends Control
 ## Custom-drawn editor chrome: top bar (with budget pill + popover), tool rail,
-## Project panel, map overlays (empty-state card, 50 m scale bar, north marker),
-## timeline bar and status line. Nothing here holds game state: every value is
-## read from `view` (pushed by shell.gd from Dispatcher.view()) and every click,
-## drag, wheel or key action calls Dispatcher.send().
+## right panel (Project panel, or the Roads lane panel / draft panel while a
+## road is selected or drafted), map overlays (empty-state card, 50 m scale bar,
+## north marker), timeline bar and status line. Nothing here holds game state:
+## every value is read from `view` / `dump` (pushed by shell.gd from
+## Dispatcher.view() and Dispatcher.cached_dump()) and every click, drag, wheel
+## or key action calls Dispatcher.send().
 
 # --- Palette ---------------------------------------------------------------
 const C_BG := Color(0.070588, 0.086275, 0.113725, 1.0)      # #12161D
@@ -13,7 +15,7 @@ const C_TEXT := Color(0.901961, 0.929412, 0.952941, 1.0)    # #E6EDF3
 const C_MUTED := Color(0.623529, 0.690196, 0.752941, 1.0)   # #9FB0C0
 const C_ACCENT := Color(0.984314, 0.705882, 0.329412, 1.0)  # #FBB454
 const C_DARK := Color(0.070588, 0.086275, 0.113725, 1.0)    # #12161D text on accent
-const C_SELECTION := Color(0.298039, 0.603922, 1.0, 1.0)    # #4C9AFF (reserved; no selection in P0.1)
+const C_SELECTION := Color(0.298039, 0.603922, 1.0, 1.0)    # #4C9AFF (road selection)
 const C_OK := Color(0.298039, 0.764706, 0.541176, 1.0)      # #4CC38A (palette)
 const C_PILL_BG := Color(0.050980, 0.227451, 0.156863, 1.0)     # #0D3A28
 const C_PILL_BORDER := Color(0.180392, 0.615686, 0.392157, 1.0) # #2E9D64
@@ -33,6 +35,25 @@ const DEFAULT_CAMERA := {
 	"yaw": 35.0,
 	"pitch": 55.0,
 }
+
+# --- Road panel model constants --------------------------------------------
+const PANEL_X0 := 976.0
+const PANEL_W := 288.0
+const PANEL_BOTTOM := 560.0
+const ROAD_LEVELS: Array = ["small", "medium", "large"]
+const LANE_WIDTH_BY_TYPE := {
+	"car": 3.25,
+	"transit": 3.5,
+	"bike": 1.8,
+	"pedestrian": 2.0,
+	"mixed": 4.0,
+}
+const MATERIALS: Array = ["asphalt", "concrete", "cobble", "gravel"]
+const SIDEWALK_WIDTHS: Array = [2.5, 4.0, 6.0]
+const TREE_SPACINGS: Array = [6.0, 8.0, 12.0]
+const RESERVE_WIDTHS: Array = [0.0, 2.0, 3.0, 5.0]
+const ROAD_HIT_PX := 10.0
+const ROAD_HIT_MIN_M := 2.0
 
 # --- Fixed layout rectangles (1280x720; also used for hit-testing) ---------
 const BUDGET_RECT := Rect2(565.0, 12.0, 150.0, 20.0)
@@ -62,11 +83,17 @@ const POPOVER_RECT := Rect2(360.0, 150.0, 560.0, 230.0)
 const POPOVER_CLOSE_RECT := Rect2(380.0, 338.0, 72.0, 26.0)
 
 var view: Dictionary = {}
+## Parsed canonical dump pushed by shell.gd (Dispatcher.cached_dump()); for the
+## road panel / draft panel and project name readouts only.
+var dump: Dictionary = {}
+## World node (world.gd) for screen <-> ground projection; assigned by shell.gd.
+var world = null
 var _font: Font = null
 var _style_cache: Dictionary = {}
 var _popover_open: bool = false
 var _drag_mode: int = 0   # 0 none, 1 orbit (RMB), 2 pan (MMB)
 var _drag_button: int = 0
+var _panel_layout: Dictionary = {"fills": [], "texts": [], "controls": []}
 
 
 func _ready() -> void:
@@ -141,7 +168,7 @@ func _handle_left_click(pos: Vector2) -> void:
 		Dispatcher.send("save", {})
 		return
 	if TOP_MENU_RECT.has_point(pos):
-		# Documented no-op: the menu button dispatches nothing in P0.1.
+		# Documented no-op: the menu button dispatches nothing.
 		return
 	if BUDGET_RECT.has_point(pos):
 		Dispatcher.send("budget.get", {})
@@ -152,12 +179,27 @@ func _handle_left_click(pos: Vector2) -> void:
 		if _tool_rect(i).has_point(pos):
 			Dispatcher.send("tool.set", {"tool": TOOLS[i]})
 			return
-	if NEW_PROJECT_RECT.has_point(pos):
+	# Right panel: road / draft panel controls first (they live in the same
+	# columns the Project panel uses), then the Project panel's New project.
+	var lv: Dictionary = _fresh_view()
+	var ld: Dictionary = Dispatcher.cached_dump()
+	var panel: Dictionary = _layout_panel(lv, ld)
+	var controls: Array = panel.get("controls", [])
+	for c in controls:
+		var item: Dictionary = c
+		var rect: Rect2 = item.get("rect", Rect2())
+		if rect.has_point(pos):
+			var cmd_name: String = str(item.get("cmd", ""))
+			var args_val = item.get("args", {})
+			var cargs: Dictionary = args_val if typeof(args_val) == TYPE_DICTIONARY else {}
+			if cmd_name != "":
+				Dispatcher.send(cmd_name, cargs)
+			return
+	if _panel_mode(lv, ld) == "project" and NEW_PROJECT_RECT.has_point(pos):
 		Dispatcher.send("project.create", {"name": "draft"})
 		return
 	if TIMELINE_PLAY_RECT.has_point(pos):
-		var v: Dictionary = _fresh_view()
-		if bool(v.get("playing", false)):
+		if bool(lv.get("playing", false)):
 			Dispatcher.send("timeline.pause", {})
 		else:
 			Dispatcher.send("timeline.play", {})
@@ -169,6 +211,100 @@ func _handle_left_click(pos: Vector2) -> void:
 		if _speed_rect(i).has_point(pos):
 			Dispatcher.send("timeline.speed", {"x": SPEEDS[i]})
 			return
+	# Map clicks: road tool places a point, select tool selects the road under
+	# the cursor; every other tool / empty area is the P0.1 no-op.
+	if MAP_RECT.has_point(pos):
+		_handle_map_left_click(pos, lv, ld)
+
+
+func _handle_map_left_click(chrome_pos: Vector2, v: Dictionary, dump_now: Dictionary) -> void:
+	var tool_name: String = str(v.get("tool", "select"))
+	if tool_name == "road":
+		if world == null:
+			return
+		var local: Vector2 = chrome_pos - MAP_RECT.position
+		var ground: Vector2 = world.screen_to_ground(local)
+		if not (is_finite(ground.x) and is_finite(ground.y)):
+			return
+		# Integer centimetres.
+		var gx: float = round(ground.x * 100.0) / 100.0
+		var gz: float = round(ground.y * 100.0) / 100.0
+		if gx == 0.0:
+			gx = 0.0
+		if gz == 0.0:
+			gz = 0.0
+		Dispatcher.send("road.place", {"point": [gx, gz]})
+		return
+	if tool_name == "select":
+		var hit_id: String = _road_hit_test(chrome_pos, dump_now)
+		if hit_id != "":
+			Dispatcher.send("road.select", {"id": hit_id})
+		return
+
+
+# Nearest road under a map click: the best of screen-space distance to the
+# projected centreline polyline (<= ROAD_HIT_PX px) and ground distance to the
+# centreline (<= max(width_m / 2, ROAD_HIT_MIN_M) m), normalised to 1.0.
+func _road_hit_test(chrome_pos: Vector2, dump_now: Dictionary) -> String:
+	if world == null:
+		return ""
+	var roads: Array = _array_or_empty(dump_now.get("roads", null))
+	if roads.is_empty():
+		return ""
+	var local: Vector2 = chrome_pos - MAP_RECT.position
+	var ground: Vector2 = world.screen_to_ground(local)
+	var have_ground: bool = is_finite(ground.x) and is_finite(ground.y)
+	var best_id: String = ""
+	var best_score: float = INF
+	for r in roads:
+		if typeof(r) != TYPE_DICTIONARY:
+			continue
+		var road: Dictionary = r
+		var rid: String = str(road.get("id", ""))
+		var g: Dictionary = _dict_or_empty(road.get("geometry", null))
+		if rid == "" or g.is_empty():
+			continue
+		var pts: PackedVector2Array = world.centreline_points(g)
+		if pts.size() < 2:
+			continue
+		var width_m: float = _num(road.get("width_m", 0.0))
+		var ground_tol: float = maxf(width_m * 0.5, ROAD_HIT_MIN_M)
+		var score: float = INF
+		if have_ground:
+			score = _dist_to_polyline_2d(ground, pts) / ground_tol
+		var screen_pts := PackedVector2Array()
+		var all_visible: bool = true
+		for p in pts:
+			var sp: Vector2 = world.ground_to_screen(p)
+			if not (is_finite(sp.x) and is_finite(sp.y)):
+				all_visible = false
+				break
+			screen_pts.append(sp + MAP_RECT.position)
+		if all_visible and screen_pts.size() >= 2:
+			var sd: float = _dist_to_polyline_2d(chrome_pos, screen_pts)
+			score = minf(score, sd / ROAD_HIT_PX)
+		if score <= 1.0 and score < best_score:
+			best_score = score
+			best_id = rid
+	return best_id
+
+
+func _dist_to_polyline_2d(p: Vector2, pts: PackedVector2Array) -> float:
+	var best: float = INF
+	for i in range(pts.size() - 1):
+		var d: float = _dist_point_segment_2d(p, pts[i], pts[i + 1])
+		if d < best:
+			best = d
+	return best
+
+
+func _dist_point_segment_2d(p: Vector2, a: Vector2, b: Vector2) -> float:
+	var ab: Vector2 = b - a
+	var l2: float = ab.length_squared()
+	if l2 <= 1e-12:
+		return p.distance_to(a)
+	var t: float = clampf((p - a).dot(ab) / l2, 0.0, 1.0)
+	return p.distance_to(a + ab * t)
 
 
 func _handle_mouse_motion(mm: InputEventMouseMotion) -> void:
@@ -255,6 +391,10 @@ func _input(event: InputEvent) -> void:
 
 	if key == KEY_ESCAPE or pkey == KEY_ESCAPE:
 		Dispatcher.send("select.clear", {})
+		return
+
+	if key == KEY_ENTER or pkey == KEY_ENTER or key == KEY_KP_ENTER or pkey == KEY_KP_ENTER:
+		Dispatcher.send("road.finish", {})
 		return
 
 	if key == KEY_HOME or pkey == KEY_HOME:
@@ -397,8 +537,24 @@ func _draw_wrapped(text: String, x: float, first_baseline: float, max_width: flo
 		_label(line, x, y, font_size, color)
 
 
+func _wrap_lines(text: String, max_width: float, font_size: int) -> PackedStringArray:
+	var lines := PackedStringArray()
+	var words: PackedStringArray = text.split(" ", false)
+	var line: String = ""
+	for word in words:
+		var candidate: String = word if line == "" else line + " " + word
+		if line != "" and _text_w(candidate, font_size) > max_width:
+			lines.append(line)
+			line = word
+		else:
+			line = candidate
+	if line != "":
+		lines.append(line)
+	return lines
+
+
 # ===========================================================================
-# View accessors (always tolerant of missing/odd keys)
+# View / dump accessors (always tolerant of missing/odd keys)
 # ===========================================================================
 
 func _camera_from(v: Dictionary) -> Dictionary:
@@ -449,6 +605,372 @@ func _day_marker_x() -> float:
 	return RAIL_LINE_X0 + RAIL_LINE_LEN * clamped / RAIL_LINE_DAY_MAX
 
 
+func _num(v, fallback: float = 0.0) -> float:
+	if typeof(v) == TYPE_INT or typeof(v) == TYPE_FLOAT:
+		var f: float = float(v)
+		if is_finite(f):
+			return f
+	return fallback
+
+
+func _dict_or_empty(v) -> Dictionary:
+	if typeof(v) == TYPE_DICTIONARY:
+		return v
+	return {}
+
+
+func _array_or_empty(v) -> Array:
+	if typeof(v) == TYPE_ARRAY:
+		return v
+	return []
+
+
+func _vec2_from(v) -> Vector2:
+	if typeof(v) == TYPE_ARRAY:
+		var a: Array = v
+		if a.size() >= 2:
+			return Vector2(_num(a[0]), _num(a[1]))
+	return Vector2.ZERO
+
+
+# ===========================================================================
+# Road panel model (read-only views over the dump)
+# ===========================================================================
+
+# "road"    -> a road selection is active: Roads lane panel replaces Project.
+# "draft"   -> road_draft is non-null: placing-lane panel with Finish/Cancel.
+# "project" -> P0.1 Project panel (pixel-identical to P0.1 when empty).
+func _panel_mode(v: Dictionary, dump_now: Dictionary) -> String:
+	var rid: String = _selected_road_id(v)
+	if rid != "" and not _road_by_id(dump_now, rid).is_empty():
+		return "road"
+	if typeof(dump_now.get("road_draft", null)) == TYPE_DICTIONARY:
+		return "draft"
+	return "project"
+
+
+# Accepts both {"id":"r1","kind":"road"} and a full road record (with "id").
+func _selected_road_id(v: Dictionary) -> String:
+	var sel = v.get("selection", null)
+	if typeof(sel) != TYPE_DICTIONARY:
+		return ""
+	var d: Dictionary = sel
+	var idv = d.get("id", null)
+	if typeof(idv) != TYPE_STRING or str(idv) == "":
+		return ""
+	var kind = d.get("kind", "")
+	if typeof(kind) == TYPE_STRING and str(kind) != "" and str(kind) != "road":
+		return ""
+	return str(idv)
+
+
+func _road_by_id(dump_now: Dictionary, road_id: String) -> Dictionary:
+	if road_id == "":
+		return {}
+	var roads: Array = _array_or_empty(dump_now.get("roads", null))
+	for r in roads:
+		if typeof(r) == TYPE_DICTIONARY:
+			var road: Dictionary = r
+			if str(road.get("id", "")) == road_id:
+				return road
+	return {}
+
+
+func _newest_project(dump_now: Dictionary) -> Dictionary:
+	var projects: Array = _array_or_empty(dump_now.get("projects", null))
+	if projects.is_empty():
+		return {}
+	return _dict_or_empty(projects[projects.size() - 1])
+
+
+func _draft_points(dump_now: Dictionary) -> Array:
+	var draft: Dictionary = _dict_or_empty(dump_now.get("road_draft", null))
+	return _array_or_empty(draft.get("points", null))
+
+
+func _lane_width(lane_type: String) -> float:
+	return float(LANE_WIDTH_BY_TYPE.get(lane_type, 3.25))
+
+
+func _points_length(points: Array) -> float:
+	var total: float = 0.0
+	var prev := Vector2.ZERO
+	var have_prev: bool = false
+	for p in points:
+		var cur: Vector2 = _vec2_from(p)
+		if have_prev:
+			total += prev.distance_to(cur)
+		prev = cur
+		have_prev = true
+	return total
+
+
+# Same formulas as sim-core/sim-core road.forecast: polyline length or
+# r * |sweep| * pi / 180 for an arc (the forecast record itself has no length).
+func _road_length(road: Dictionary) -> float:
+	var g: Dictionary = _dict_or_empty(road.get("geometry", null))
+	var kind: String = str(g.get("kind", ""))
+	if kind == "arc":
+		return _num(g.get("radius", 0.0)) * absf(_num(g.get("sweep_deg", 0.0))) * PI / 180.0
+	if kind == "polyline":
+		return _points_length(_array_or_empty(g.get("points", null)))
+	return 0.0
+
+
+func _cycle_float(options: Array, current: float) -> float:
+	for opt in options:
+		if float(opt) > current + 1e-6:
+			return float(opt)
+	return float(options[0])
+
+
+func _cycle_str(options: Array, current: String) -> String:
+	for i in range(options.size()):
+		if str(options[i]) == current:
+			return str(options[(i + 1) % options.size()])
+	return str(options[0])
+
+
+# Copies the full lane list, removing one lane from entry `index` (count - 1,
+# or the entry itself when count == 1). `index` < 0 copies without changes.
+func _lanes_remove_one(lanes: Array, index: int) -> Array:
+	var out: Array = []
+	for i in range(lanes.size()):
+		if typeof(lanes[i]) != TYPE_DICTIONARY:
+			continue
+		var lane: Dictionary = lanes[i]
+		var entry: Dictionary = {
+			"dir": str(lane.get("dir", "fwd")),
+			"type": str(lane.get("type", "car")),
+			"count": int(_num(lane.get("count", 1), 1.0)),
+		}
+		var lid: String = str(lane.get("id", ""))
+		if lid != "":
+			entry["id"] = lid
+		if i == index:
+			if int(entry["count"]) <= 1:
+				continue
+			entry["count"] = int(entry["count"]) - 1
+		out.append(entry)
+	return out
+
+
+# Unique per-road lane id "<road>-l<n>" (max existing numeric suffix + 1).
+func _next_lane_id(road_id: String, lanes: Array) -> String:
+	var used: Dictionary = {}
+	var prefix: String = road_id + "-l"
+	var max_n: int = 0
+	for e in lanes:
+		if typeof(e) != TYPE_DICTIONARY:
+			continue
+		var lane: Dictionary = e
+		var lid: String = str(lane.get("id", ""))
+		if lid == "":
+			continue
+		used[lid] = true
+		if lid.begins_with(prefix):
+			var suffix: String = lid.substr(prefix.length())
+			if suffix.is_valid_int() and int(suffix) > max_n:
+				max_n = int(suffix)
+	var n: int = max_n + 1
+	while used.has(prefix + str(n)):
+		n += 1
+	return prefix + str(n)
+
+
+# ===========================================================================
+# Panel layout -> primitive lists (plain fills + texts) + click controls
+# ===========================================================================
+
+func _layout_panel(v: Dictionary, dump_now: Dictionary) -> Dictionary:
+	var out: Dictionary = {"fills": [], "texts": [], "controls": []}
+	var mode: String = _panel_mode(v, dump_now)
+	if mode == "road":
+		var road: Dictionary = _road_by_id(dump_now, _selected_road_id(v))
+		if not road.is_empty():
+			_layout_road_panel(out, road)
+	elif mode == "draft":
+		_layout_draft_panel(out, dump_now)
+	return out
+
+
+func _add_fill(out: Dictionary, rect: Rect2, color: Color) -> void:
+	var fills: Array = out["fills"]
+	fills.append({"rect": rect, "color": color})
+
+
+func _add_text(out: Dictionary, text: String, x: float, baseline_y: float, font_size: int, color: Color) -> void:
+	var texts: Array = out["texts"]
+	texts.append({"text": text, "x": x, "y": baseline_y, "size": font_size, "color": color})
+
+
+# Flat button drawn with plain rect fills only (batches with the other rects):
+# 1 px border rect + inset fill rect (accent when active), centred label, and
+# a hit descriptor carrying the command it dispatches.
+func _add_button(out: Dictionary, rect: Rect2, label: String, cmd_name: String, args: Dictionary, active: bool = false, font_size: int = 11) -> void:
+	if active:
+		_add_fill(out, rect, C_ACCENT)
+	else:
+		_add_fill(out, rect, C_BORDER)
+		_add_fill(out, rect.grow(-1.0), C_BG)
+	var tw: float = _text_w(label, font_size)
+	var tx: float = rect.position.x + (rect.size.x - tw) * 0.5
+	var by: float = _baseline_centered(rect.position.y + rect.size.y * 0.5, font_size)
+	_add_text(out, label, tx, by, font_size, C_DARK if active else C_TEXT)
+	var controls: Array = out["controls"]
+	controls.append({"rect": rect, "cmd": cmd_name, "args": args})
+
+
+func _layout_road_panel(out: Dictionary, road: Dictionary) -> void:
+	var road_id: String = str(road.get("id", ""))
+	var x0: float = PANEL_X0
+	var forecast: Dictionary = _dict_or_empty(road.get("forecast", null))
+	var impact: Dictionary = _dict_or_empty(forecast.get("impact", null))
+	var length_m: float = _road_length(road)
+	var width_m: float = _num(road.get("width_m", 0.0))
+	_add_text(out, "Road %s" % road_id, x0, 76.0, 16, C_TEXT)
+	_add_text(out, "length %.1f m · width %.2f m" % [length_m, width_m], x0, 96.0, 11, C_MUTED)
+	var y: float = 106.0
+
+	# ROAD LEVEL
+	_add_text(out, "ROAD LEVEL", x0, y + 8.0, 10, C_MUTED)
+	y += 13.0
+	var cur_level: String = str(road.get("level", "medium"))
+	var lv_w: float = 88.0
+	for i in range(ROAD_LEVELS.size()):
+		var lv: String = str(ROAD_LEVELS[i])
+		var r := Rect2(x0 + (lv_w + 12.0) * float(i), y, lv_w, 22.0)
+		_add_button(out, r, lv, "road.set_level", {"id": road_id, "level": lv}, lv == cur_level)
+	y += 22.0 + 7.0
+
+	# LANES — FORWARD / LANES — BACKWARD
+	var lanes: Array = _array_or_empty(road.get("lanes", null))
+	y = _layout_lane_dir(out, road_id, lanes, "fwd", "LANES — FORWARD", y)
+	y = _layout_lane_dir(out, road_id, lanes, "bwd", "LANES — BACKWARD", y)
+
+	# SIDEWALK (on/off toggle + width cycle)
+	if y <= PANEL_BOTTOM - 24.0:
+		var sidewalk_m: float = _num(road.get("sidewalk_m", 0.0))
+		var sw_on: bool = sidewalk_m > 0.0
+		_add_text(out, "SIDEWALK", x0, y + 8.0, 10, C_MUTED)
+		y += 13.0
+		_add_button(out, Rect2(x0, y, 64.0, 20.0), "on" if sw_on else "off", "road.set_sidewalk", {"id": road_id, "enabled": not sw_on}, sw_on)
+		var next_sw: float = _cycle_float(SIDEWALK_WIDTHS, sidewalk_m if sw_on else 0.0)
+		var sw_label: String = ("width %.1f m" % sidewalk_m) if sw_on else "set width"
+		_add_button(out, Rect2(x0 + 72.0, y, 112.0, 20.0), sw_label, "road.set_sidewalk", {"id": road_id, "width_m": next_sw, "side": "both"}, false)
+		y += 26.0
+
+	# TREES (on/off toggle + spacing cycle)
+	if y <= PANEL_BOTTOM - 24.0:
+		var trees: Dictionary = _dict_or_empty(road.get("trees", null))
+		var tr_on: bool = bool(trees.get("enabled", false))
+		var tr_sp: float = _num(trees.get("spacing_m", 8.0), 8.0)
+		_add_text(out, "TREES", x0, y + 8.0, 10, C_MUTED)
+		y += 13.0
+		_add_button(out, Rect2(x0, y, 64.0, 20.0), "on" if tr_on else "off", "road.set_trees", {"id": road_id, "enabled": not tr_on}, tr_on)
+		var next_sp: float = _cycle_float(TREE_SPACINGS, tr_sp)
+		_add_button(out, Rect2(x0 + 72.0, y, 116.0, 20.0), "spacing %.1f m" % tr_sp, "road.set_trees", {"id": road_id, "spacing_m": next_sp}, false)
+		y += 26.0
+
+	# MATERIAL / RESERVE cycles
+	if y <= PANEL_BOTTOM - 26.0:
+		var mat: String = str(road.get("material", "asphalt"))
+		var reserve_m: float = _num(road.get("reserve_m", 0.0))
+		_add_text(out, "MATERIAL", x0, y + 8.0, 10, C_MUTED)
+		_add_text(out, "RESERVE", x0 + 152.0, y + 8.0, 10, C_MUTED)
+		y += 13.0
+		_add_button(out, Rect2(x0, y, 140.0, 20.0), mat, "road.set_material", {"id": road_id, "material": _cycle_str(MATERIALS, mat)}, false)
+		_add_button(out, Rect2(x0 + 152.0, y, 136.0, 20.0), "%.1f m" % reserve_m, "road.set_reserve", {"id": road_id, "reserve_m": _cycle_float(RESERVE_WIDTHS, reserve_m)}, false)
+		y += 27.0
+
+	# FORECAST readout (informational; all values come from the dump)
+	if y <= PANEL_BOTTOM - 74.0:
+		_add_text(out, "FORECAST (informational, never gates)", x0, y + 8.0, 10, C_MUTED)
+		y += 20.0
+		var cost_i: int = int(round(_num(forecast.get("cost", 0.0))))
+		var dur_i: int = int(round(_num(forecast.get("duration_days", 0.0))))
+		var speed_i: int = int(round(_num(impact.get("speed_kmh", 0.0))))
+		var thr_i: int = int(round(_num(impact.get("throughput", 0.0))))
+		var trees_i: int = int(round(_num(impact.get("trees", 0.0))))
+		var sw_impact: float = _num(impact.get("sidewalk_m", 0.0))
+		var car_i: int = int(round(_num(impact.get("car_lanes", 0.0))))
+		var bike_i: int = int(round(_num(impact.get("bike_lanes", 0.0))))
+		var transit_i: int = int(round(_num(impact.get("transit_lanes", 0.0))))
+		var ped_i: int = int(round(_num(impact.get("pedestrian_lanes", 0.0))))
+		var mixed_i: int = int(round(_num(impact.get("mixed_lanes", 0.0))))
+		_add_text(out, "width %.2f m · length %.1f m" % [width_m, length_m], x0, y, 11, C_TEXT)
+		y += 14.0
+		_add_text(out, "cost %d · duration %d days · speed %d km/h" % [cost_i, dur_i, speed_i], x0, y, 11, C_TEXT)
+		y += 14.0
+		_add_text(out, "car %d · bike %d · transit %d · ped %d · mixed %d" % [car_i, bike_i, transit_i, ped_i, mixed_i], x0, y, 11, C_TEXT)
+		y += 14.0
+		_add_text(out, "throughput %d · sidewalk %.1f m · trees %d" % [thr_i, sw_impact, trees_i], x0, y, 11, C_TEXT)
+
+	# Bottom actions (fixed row so they are always reachable).
+	var by: float = 564.0
+	_add_button(out, Rect2(x0, by, 104.0, 28.0), "Delete road", "road.delete", {"id": road_id}, false, 11)
+	_add_button(out, Rect2(x0 + 112.0, by, 72.0, 28.0), "Cancel", "road.cancel", {}, false, 11)
+	_add_button(out, Rect2(x0 + 192.0, by, 96.0, 28.0), "Finish", "road.finish", {}, true, 11)
+
+
+func _layout_lane_dir(out: Dictionary, road_id: String, lanes: Array, dir: String, title: String, start_y: float) -> float:
+	var x0: float = PANEL_X0
+	var w: float = PANEL_W
+	var y: float = start_y
+	_add_text(out, title, x0, y + 8.0, 10, C_MUTED)
+	y += 13.0
+	var row_h: float = 19.0
+	for i in range(lanes.size()):
+		if typeof(lanes[i]) != TYPE_DICTIONARY:
+			continue
+		var lane: Dictionary = lanes[i]
+		if str(lane.get("dir", "")) != dir:
+			continue
+		if y + row_h > PANEL_BOTTOM:
+			break
+		var ltype: String = str(lane.get("type", "car"))
+		var count: int = int(_num(lane.get("count", 1), 1.0))
+		if count < 1:
+			count = 1
+		var lw: float = _lane_width(ltype)
+		var label: String = ""
+		if count <= 1:
+			label = "%s  %.2f" % [ltype, lw]
+		else:
+			label = "%s ×%d  %.2f" % [ltype, count, lw * float(count)]
+		_add_text(out, label, x0 + 6.0, _baseline_centered(y + row_h * 0.5, 11), 11, C_TEXT)
+		# Remove one lane from this entry (count - 1, or drop the entry).
+		_add_button(out, Rect2(x0 + w - 28.0, y + 1.0, 24.0, row_h - 2.0), "-", "road.set_lanes", {"id": road_id, "lanes": _lanes_remove_one(lanes, i)}, false, 11)
+		y += row_h
+	if y + 20.0 <= PANEL_BOTTOM:
+		# Add one new car lane at the end of the list in this direction.
+		var added: Array = _lanes_remove_one(lanes, -1)
+		added.append({"id": _next_lane_id(road_id, lanes), "dir": dir, "type": "car", "count": 1})
+		_add_button(out, Rect2(x0, y + 1.0, 120.0, 18.0), "+ add lane", "road.set_lanes", {"id": road_id, "lanes": added}, false, 11)
+		y += 24.0
+	return y
+
+
+func _layout_draft_panel(out: Dictionary, dump_now: Dictionary) -> void:
+	var x0: float = PANEL_X0
+	var pts: Array = _draft_points(dump_now)
+	var n: int = pts.size()
+	_add_text(out, "Placing lane", x0, 76.0, 16, C_TEXT)
+	_add_text(out, "road tool · %d point%s" % [n, "" if n == 1 else "s"], x0, 96.0, 11, C_MUTED)
+	_add_text(out, "length so far %.1f m" % _points_length(pts), x0, 116.0, 11, C_TEXT)
+	_add_text(out, "preset %s" % str(dump_now.get("road_preset", "custom")), x0, 134.0, 11, C_MUTED)
+	var lines: PackedStringArray = _wrap_lines(
+		"Left-click the map to add a point. Enter finishes the road, Esc cancels. A finished road uses the current preset.",
+		PANEL_W, 11
+	)
+	var ly: float = 158.0
+	for line in lines:
+		_add_text(out, str(line), x0, ly, 11, C_MUTED)
+		ly += 15.0
+	_add_button(out, Rect2(x0, 232.0, 132.0, 28.0), "Finish (Enter)", "road.finish", {}, true, 11)
+	_add_button(out, Rect2(x0 + 140.0, 232.0, 112.0, 28.0), "Cancel", "road.cancel", {}, false, 11)
+
+
 # ===========================================================================
 # Drawing (single custom-drawn canvas, grouped by primitive kind so the 2D
 # renderer can batch rects, rounded boxes, polygons and text runs)
@@ -459,6 +981,7 @@ func _draw() -> void:
 		_font = ThemeDB.fallback_font
 	if _font == null:
 		return
+	_panel_layout = _layout_panel(view, dump)
 	_draw_plain_fills()
 	_draw_rounded()
 	_draw_icons()
@@ -486,10 +1009,11 @@ func _draw_plain_fills() -> void:
 	_fill_rect(Rect2(0.0, 44.0, 56.0, 568.0), C_PANEL)
 	_fill_rect(Rect2(55.0, 44.0, 1.0, 568.0), C_BORDER)
 
-	# Right Project panel + divider under the New project button.
+	# Right panel + divider under the New project button (Project mode only).
 	_fill_rect(Rect2(960.0, 44.0, 320.0, 568.0), C_PANEL)
 	_fill_rect(Rect2(960.0, 44.0, 1.0, 568.0), C_BORDER)
-	_fill_rect(Rect2(976.0, 186.0, 288.0, 1.0), C_BORDER)
+	if _panel_mode(view, dump) == "project":
+		_fill_rect(Rect2(976.0, 186.0, 288.0, 1.0), C_BORDER)
 
 	# Timeline bar + day rail + ticks + accent current-day marker.
 	_fill_rect(Rect2(0.0, 612.0, 1280.0, 80.0), C_PANEL)
@@ -504,6 +1028,12 @@ func _draw_plain_fills() -> void:
 	# Status line.
 	_fill_rect(Rect2(0.0, 692.0, 1280.0, 28.0), C_BG)
 	_fill_rect(Rect2(0.0, 692.0, 1280.0, 1.0), C_BORDER)
+
+	# Road / draft panel controls (plain rect fills, batched with the above).
+	var fills: Array = _panel_layout.get("fills", [])
+	for f in fills:
+		var item: Dictionary = f
+		_fill_rect(item.get("rect", Rect2()), item.get("color", C_PANEL))
 
 
 func _draw_rounded() -> void:
@@ -523,9 +1053,10 @@ func _draw_rounded() -> void:
 		else:
 			_rrect(r, C_BG, C_BORDER, 1, 4)
 
-	# Right panel button + note box.
-	_rrect(NEW_PROJECT_RECT, C_ACCENT, C_ACCENT, 0, 4)
-	_rrect(NOTE_RECT, C_BG, C_BORDER, 1, 4)
+	# Right panel button + note box (Project panel mode only).
+	if _panel_mode(view, dump) == "project":
+		_rrect(NEW_PROJECT_RECT, C_ACCENT, C_ACCENT, 0, 4)
+		_rrect(NOTE_RECT, C_BG, C_BORDER, 1, 4)
 
 	# Map empty-state card (shown while there are no projects).
 	var counts: Dictionary = _counts()
@@ -587,11 +1118,16 @@ func _draw_texts() -> void:
 	var day_int: int = int(view.get("day", 0))
 	var date_str: String = str(view.get("date", "2026-01-01"))
 	var projects_n: int = int(counts.get("projects", 0))
+	var proj: Dictionary = _newest_project(dump)
+	var panel_mode: String = _panel_mode(view, dump)
 
 	# ---- Top bar ----
 	_label("open-sim", 14.0, _baseline_centered(22.5, 15), 15, C_ACCENT)
 	var no_project_x: float = maxf(84.0, 14.0 + _text_w("open-sim", 15) + 8.0)
-	_label("no project", no_project_x, _baseline_centered(22.0, 11), 11, C_MUTED)
+	if proj.is_empty():
+		_label("no project", no_project_x, _baseline_centered(22.0, 11), 11, C_MUTED)
+	else:
+		_label(str(proj.get("name", "project")), no_project_x, _baseline_centered(22.0, 11), 11, C_MUTED)
 	_label(_budget_text(), _budget_content_start() + 12.0, _baseline_centered(22.0, 11), 11, C_PILL_TEXT)
 	_label_center_rect("undo", TOP_UNDO_RECT, 11, C_TEXT)
 	_label_center_rect("redo", TOP_REDO_RECT, 11, C_TEXT)
@@ -604,26 +1140,29 @@ func _draw_texts() -> void:
 		var col: Color = C_DARK if str(TOOLS[i]) == tool_name else C_TEXT
 		_label_center_rect(str(TOOL_KEYS[i]), r, 12, col)
 
-	# ---- Right Project panel ----
-	_label("Project", 976.0, 76.0, 16, C_TEXT)
-	_label("no project open", 976.0, 96.0, 12, C_MUTED)
-	_draw_wrapped(
-		"A project is the unit of change: roads, zones, parcels and recreation all belong to it.",
-		976.0, 116.0, 288.0, 11, C_MUTED, 16.0
-	)
-	_label_center_rect("New project", NEW_PROJECT_RECT, 12, C_DARK)
-	_label("WHAT YOU CAN DO NOW", 976.0, 204.0, 10, C_MUTED)
-	_label("camera", 976.0, 222.0, 12, C_MUTED)
-	_label("orbit / pan / zoom", 1096.0, 222.0, 12, C_TEXT)
-	_label("tools", 976.0, 240.0, 12, C_MUTED)
-	_label("select only", 1096.0, 240.0, 12, C_TEXT)
-	_label("projects", 976.0, 258.0, 12, C_MUTED)
-	_label(str(projects_n), 1096.0, 258.0, 12, C_TEXT)
-	_draw_wrapped(
-		"project.create (name) makes a draft project and makes it active.",
-		986.0, 294.0, 268.0, 11, C_MUTED, 15.0
-	)
-
+	# ---- Right panel: Project (P0.1) or Road / draft panel ----
+	if panel_mode == "project":
+		_label("Project", 976.0, 76.0, 16, C_TEXT)
+		if proj.is_empty():
+			_label("no project open", 976.0, 96.0, 12, C_MUTED)
+		else:
+			_label("%s · %s" % [str(proj.get("name", "project")), str(proj.get("state", "draft"))], 976.0, 96.0, 12, C_MUTED)
+		_draw_wrapped(
+			"A project is the unit of change: roads, zones, parcels and recreation all belong to it.",
+			976.0, 116.0, 288.0, 11, C_MUTED, 16.0
+		)
+		_label_center_rect("New project", NEW_PROJECT_RECT, 12, C_DARK)
+		_label("WHAT YOU CAN DO NOW", 976.0, 204.0, 10, C_MUTED)
+		_label("camera", 976.0, 222.0, 12, C_MUTED)
+		_label("orbit / pan / zoom", 1096.0, 222.0, 12, C_TEXT)
+		_label("tools", 976.0, 240.0, 12, C_MUTED)
+		_label("select only", 1096.0, 240.0, 12, C_TEXT)
+		_label("projects", 976.0, 258.0, 12, C_MUTED)
+		_label(str(projects_n), 1096.0, 258.0, 12, C_TEXT)
+		_draw_wrapped(
+			"project.create (name) makes a draft project and makes it active.",
+			986.0, 294.0, 268.0, 11, C_MUTED, 15.0
+		)
 	# ---- Map overlays ----
 	if projects_n == 0:
 		_label_centered_x("no project open", 508.0, 320.0, 13, C_TEXT)
@@ -658,6 +1197,35 @@ func _draw_texts() -> void:
 	_label(status_left, 12.0, status_base, 11, C_MUTED)
 	var last_cmd: String = str(view.get("last_cmd", "select"))
 	_label_right("cmd: %s" % last_cmd, 1268.0, status_base, 11, C_MUTED)
+
+	# ---- Road / draft panel texts (grouped by font size, see _draw_panel_texts) ----
+	_draw_panel_texts()
+
+
+# Draws the road / draft panel strings grouped by font size so every size is a
+# single contiguous draw_string run (the canvas renderer batches text by font
+# atlas; alternating sizes between strings would break the batch each switch).
+# Size 11 goes first because it merges with the status-line run drawn above.
+func _draw_panel_texts() -> void:
+	var texts: Array = _panel_layout.get("texts", [])
+	if texts.is_empty():
+		return
+	var sizes: Array = []
+	for t in texts:
+		var td: Dictionary = t
+		var sz: int = int(td.get("size", 11))
+		if not sizes.has(sz):
+			sizes.append(sz)
+	sizes.sort()
+	var idx: int = sizes.find(11)
+	if idx > 0:
+		sizes.remove_at(idx)
+		sizes.push_front(11)
+	for want in sizes:
+		for t in texts:
+			var item: Dictionary = t
+			if int(item.get("size", 11)) == int(want):
+				_label(str(item.get("text", "")), float(item.get("x", 0.0)), float(item.get("y", 0.0)), int(want), item.get("color", C_TEXT))
 
 
 func _draw_popover() -> void:
