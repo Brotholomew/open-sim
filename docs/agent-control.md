@@ -894,10 +894,10 @@ CHECK 22).
   `zone` `recreation` `parcel` `delete`. Active button = fill `#FBB454` with dark text;
   others fill `#12161D` with border `#2C3644`.
 - **Right panel** x 960–1280, y 44–612, has three modes (priority order, from the
-  current view + dump): **road** (a road selection is active and the road exists →
-  Roads lane panel), **draft** (`road_draft` is non-null and no road is selected →
-  draft panel), **project** (otherwise → the P0.1 Project panel). With no selection and
-  no draft the frame is identical to P0.1:
+  current view + dump): **draft** (`road_draft` is non-null → Draft panel, shown even
+  when a road is selected), **road** (a road is selected and exists, with no draft live
+  → Roads lane panel), **project** (otherwise → the P0.1 Project panel). With no
+  selection and no draft the frame is identical to P0.1:
   - **Right Project panel** (project mode): `Project` (16 px), muted `no project open`
     (or `<name> · <state>` when a project exists), wrapped paragraph `A project is the
     unit of change: roads, zones, parcels and recreation all belong to it.`, accent
@@ -909,10 +909,13 @@ CHECK 22).
     {"name":"draft"}`, which in P0.2 creates draft project `pN` named `draft`; it is no
     longer an error).
   - **Roads lane panel** (road mode; see "Roads lane panel" below): replaces the Project
-    panel content when a road is selected (by `road.select`, `select.set` or a select-tool
-    map click).
-  - **Draft panel** (draft mode): shown while `road_draft` is non-null and no road is
-    selected; places the lane.
+    panel content when a road is selected and no draft is live (when a draft is live the
+    Draft panel takes priority). Selection arrives by `road.select`, `select.set` or a
+    select-tool map click.
+  - **Draft panel** (draft mode): shown while `road_draft` is non-null, even over a
+    selected road; places the lane. Selection is not cleared by drafting; after the draft
+    is cancelled or finished the panel shows the Roads lane panel again if a road is
+    still selected, else the Project panel.
 - **Map viewport** x 56–960, y 44–612 (904×568 SubViewport): the 3D world; centre
   round-cornered 300×64 dark card at (358,296) `no project open` / `project.create (name)
   starts a draft project` (drawn only while `projects` count is 0); bottom-left scale bar
@@ -947,7 +950,8 @@ selected road `#4C9AFF`).
 
 ### Roads lane panel (right panel, road mode, P0.2)
 
-Shown when a road selection is active. It occupies the same right-panel columns
+Shown when a road selection is active and no draft is live. It occupies the same
+right-panel columns
 (x = 976, width 288): title `Road <id>` (16 px) at baseline 76, muted
 `length <length> m · width <width> m` (11 px) at baseline 96, then sections down the
 panel; the bottom action row is fixed at y = 564 so it is always reachable. All lengths
@@ -979,10 +983,13 @@ from the dump's `width_m`, geometry length and `forecast` (same formulas as `sim
 and dispatches nothing. Sections below the lanes are omitted when the remaining panel
 height would not fit; the bottom action row is always drawn. Road selection arrives via
 `road.select` / `select.set` / select-tool map click; the panel replaces the Project
-panel content while the selection is active (`Esc`/`select.clear` returns to the Project
-panel).
+panel content while the selection is active and no draft is live. `Esc` cancels a live
+draft first (`road.cancel`, showing the Draft panel while `road_draft` is non-null); with
+no draft, `Esc` (or `select.clear`) clears the selection and returns to the Project
+panel.
 
-**Draft panel** (draft mode, when `road_draft` is non-null and no road is selected):
+**Draft panel** (draft mode, whenever `road_draft` is non-null; shown even while a road
+is selected, taking priority over the Roads lane panel):
 title `Placing lane`, `road tool · <n> point(s)`, `length so far <l> m`,
 `preset <road_preset>`, wrapped instructions `Left-click the map to add a point. Enter
 finishes the road, Esc cancels. A finished road uses the current preset.`, accent button
@@ -1031,7 +1038,7 @@ finishes the road, Esc cancels. A finished road uses the current preset.`, accen
 | Left click on map, tool `road` | `road.place {"point": [x, z]}` (screen→ground y = 0, integer cm; §Mouse gestures) |
 | Left click on map, tool `select` near a road | `road.select {"id": "<rN>"}` (hit test in §Mouse gestures); otherwise no-op |
 | Road panel controls | see "Roads lane panel" table (`road.set_level`, `road.set_lanes`, `road.set_sidewalk`, `road.set_trees`, `road.set_material`, `road.set_reserve`, `road.delete`, `road.cancel`, `road.finish`) |
-| Draft panel `Finish (Enter)` / `Cancel` | `road.finish {}` / `road.cancel {}` |
+| Draft panel `Finish (Enter)` / `Cancel` | `road.finish {}` / `road.cancel {}` (the Draft panel is shown whenever a draft is live, over a selected road too) |
 
 **Budget popover** (display-only): title `budget: unlimited`; body `Money is off for P0.
 Forecasts (cost, duration) are informational and never gate a command.`; divider at
@@ -1082,7 +1089,7 @@ allowed) `InputEventKey`s are used, and `ctrl`/`alt`/`meta` modified keys are ig
 | `Left` / `Right` / `Up` / `Down` | Screen-relative `camera.pan`: with `right = (cos yaw, -sin yaw)`, `fwd = (-sin yaw, -cos yaw)` as (x, z) vectors and `step = 10.0 * distance / 240.0` m — `Right = +right·step`, `Left = -right·step`, `Up = +fwd·step`, `Down = -fwd·step`; dispatch `camera.pan {"dx": move.x, "dz": move.y}` |
 | `+` (also `=` / keypad add / unicode 43 or 61) | Zoom in: `camera.zoom` with `distance = clamp(distance * 0.9, 20, 2000)` |
 | `-` (also `_` / keypad subtract / unicode 45 or 95) | Zoom out: `camera.zoom` with `distance = clamp(distance * 1.1, 20, 2000)` |
-| `Esc` | `select.clear` (unchanged from P0.1) |
+| `Esc` | `road.cancel` when a draft exists (`road_draft` non-null; selection is not cleared), else `select.clear` (unchanged from P0.1 when there is no draft) |
 | `Enter` (also keypad enter) | `road.finish` (P0.2: commits the current `road_draft`; with no/one-point draft it fails with `empty_draft`, no state change) |
 | `Home` | Default camera: `camera.set {"target_x":0.0,"target_z":0.0,"distance":240.0,"yaw":35.0,"pitch":55.0}` |
 
@@ -1170,9 +1177,10 @@ xvfb-run -a -s "-screen 0 1280x720x24" $GODOT --path godot -- input.selftest out
 - `checks` is a non-empty array of objects `{name, pass, expected, actual}`; `pass` is a
   boolean per check.
 - Required check names: `rmb_orbit`, `mmb_pan`, `wheel_zoom`, `tool_keys`,
-  `space_play_pause`, `esc_select_clear`, `home_default_camera`. Optional bonus checks
-  `arrow_pan` and `plus_minus_zoom` may also be present. (`Esc` still dispatches
-  `select.clear`; the checks only exercise the P0.1 keys/gestures.)
+  `space_play_pause`, `esc_select_clear`, `esc_cancels_draft`, `home_default_camera`.
+  Optional bonus checks `arrow_pan` and `plus_minus_zoom` may also be present. (`Esc`
+  dispatches `select.clear` only when no draft exists; when a draft exists it dispatches
+  `road.cancel`, which is the `esc_cancels_draft` check.)
 - State after all checks is reset to: tool `"select"`, `playing: false`, default camera
   `{"target_x": 0.0, "target_z": 0.0, "distance": 240.0, "yaw": 35.0, "pitch": 55.0}`,
   seed `1`, day `0`, and the P0.2 defaults `road_preset: "custom"`, `road_draft: null`,
@@ -1242,3 +1250,9 @@ xvfb-run -a -s "-screen 0 1280x720x24" $GODOT --path godot -- input.selftest out
    - P0.1 saves (missing `road_preset`/`road_draft`) fail with `bad_format`; `not_found`
      is kept for `select.set`/`camera.focus` road lookups, integer ids never match, and
      `camera.focus` without `id` focuses the selected road else `no_selection`.
+7. **`Esc` cancels a live draft.** This supersedes the earlier deviation that kept `Esc`
+   = `select.clear`: when `road_draft` is non-null, `Esc` dispatches `road.cancel`
+   (matching the FigCraft `roads` wording and the on-screen draft instruction) without
+   clearing the selection; with no draft, `Esc` remains `select.clear`. The right panel
+   shows the Draft panel whenever `road_draft` is non-null, taking priority over the
+   Roads lane panel even while a road is selected.

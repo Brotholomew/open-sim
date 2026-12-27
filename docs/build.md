@@ -267,8 +267,9 @@ draw calls, primitives and frame timings.
   int ≥ 0, `frame_p95_ms` recorded number > 0, `instances == 4096`.
 - **CHECK 9** — `input.selftest` under xvfb: evidence `ok == true`, all checks pass,
   required check names present (`rmb_orbit`, `mmb_pan`, `wheel_zoom`, `tool_keys`,
-  `space_play_pause`, `esc_select_clear`, `home_default_camera`), before/after views and
-  dumps present and reset to select/paused/default camera/seed 1/day 0.
+  `space_play_pause`, `esc_select_clear`, `esc_cancels_draft`, `home_default_camera`),
+  before/after views and dumps present and reset to select/paused/default camera/seed
+  1/day 0.
 - **CHECK 10 (criterion 9)** — every Godot log produced (`import.log`, `run1.log`,
   `run2.log`, `unknown.log`, `step.log`, `save.log`, `load.log`, `shot.log`, `view.log`,
   `measure.log`, `input_selftest.log`) is free of `ERROR` / `SCRIPT ERROR` lines

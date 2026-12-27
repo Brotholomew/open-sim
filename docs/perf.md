@@ -73,9 +73,12 @@ copy in `/tmp` (no `build/`, no `.godot`, no `.so`, seeded `extension_list.cfg`)
 - save/load: dump sha256 `5df51100d3b80ee9e762bb4830c9ba659e4ffb81a8fe1dd6d3fc43e53299ab51`,
   `out/city.osim` 308 bytes
 - render_stats: `draw_calls=47`, `frame_p95_ms=28.113`, `instances=4096`, `primitives=14629`
-- input.selftest: 9 checks pass (`rmb_orbit`, `mmb_pan`, `wheel_zoom`, `tool_keys`,
-  `space_play_pause`, `esc_select_clear`, `arrow_pan`, `plus_minus_zoom`,
-  `home_default_camera`)
+- input.selftest: 9 checks passed in this `ab19dbb` run (`rmb_orbit`, `mmb_pan`,
+  `wheel_zoom`, `tool_keys`, `space_play_pause`, `esc_select_clear`, `arrow_pan`,
+  `plus_minus_zoom`, `home_default_camera`); the current P0.2 selftest is
+  `input.selftest: 10 checks pass` (`rmb_orbit`, `mmb_pan`, `wheel_zoom`, `tool_keys`,
+  `space_play_pause`, `esc_select_clear`, `esc_cancels_draft`, `arrow_pan`,
+  `plus_minus_zoom`, `home_default_camera`)
 - all 11 Godot logs free of `ERROR` / `SCRIPT ERROR`
 
 ## Exact re-measure command
