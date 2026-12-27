@@ -188,6 +188,18 @@
     },
     {
       "actual": {
+        "last_cmd": "road.cancel",
+        "road_draft": null
+      },
+      "expected": {
+        "last_cmd": "road.cancel",
+        "road_draft": null
+      },
+      "name": "esc_cancels_draft",
+      "pass": true
+    },
+    {
+      "actual": {
         "target_x": -11.6672615110874,
         "target_z": 9.54594156146046
       },
