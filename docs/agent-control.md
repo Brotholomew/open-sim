@@ -284,7 +284,7 @@ id equal to another road's lane id is allowed.
 | Type | `width_m` | Cost rate (per m per lane) | Per-lane capacity | Notes |
 |---|---|---|---|---|
 | `car` | 3.25 | 20 | 1800 | |
-| `transit` | 3.5 | 30 | 6000 | FigCraft wireframe `bus`, `truck`, `transport` all map to `transit` (documented deviation, §12) |
+| `transit` | 3.5 | 30 | 6000 | FigCraft `roads` page shows this single lane type `transit`; there is no alias (any other string is `unknown_lane_type`, §12) |
 | `bike` | 1.8 | 6 | 2500 | |
 | `pedestrian` | 2.0 | 8 | 3000 | |
 | `mixed` | 4.0 | 18 | 2200 | |
@@ -1191,10 +1191,12 @@ xvfb-run -a -s "-screen 0 1280x720x24" $GODOT --path godot -- input.selftest out
    list and the normative width formula (`2×3.25 + 2×2.5 + 2×3.0 = 17.5 m`, same as
    `street_2`). The preset fields are kept exactly as listed and `width_m` is always
    computed by the formula: `custom` is **17.5 m** (never hardcoded to 15.0).
-2. **FigCraft lane types `bus`, `truck`, `transport` all map to `transit`.** Only the
-   five lane types `car`, `transit`, `bike`, `pedestrian`, `mixed` exist in the schema;
-   the wireframe's three heavy/transport labels are represented by `transit` (width
-   3.5 m, cost rate 30/m, capacity 6000). Any other type string is `unknown_lane_type`.
+2. **FigCraft `roads` page shows the single lane type `transit`.** `transit` is the
+   single public-transport lane type shown on the FigCraft `roads` page (rebuilt for card
+   t_0089fde8); only the five lane types `car`, `transit`, `bike`, `pedestrian`, `mixed`
+   exist in the schema (width 3.5 m, cost rate 30/m, capacity 6000); there is no alias
+   table and any other type string (`bus`, `truck`, `transport`, including any
+   public-transport alias) is `unknown_lane_type`.
 3. **Stroke joins and caps.** The road stroke uses mitred interior joins with a **mitre
    limit of 4.0 × half-width** (bevel fallback beyond it) and **square caps at the two
    open centreline ends** (first/last segment extended by `width_m/2`); interior joints
