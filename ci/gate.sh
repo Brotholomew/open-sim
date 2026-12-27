@@ -754,6 +754,7 @@ REQUIRED = [
     "tool_keys",
     "space_play_pause",
     "esc_select_clear",
+    "esc_cancels_draft",
     "home_default_camera",
 ]
 DEFAULTS = {

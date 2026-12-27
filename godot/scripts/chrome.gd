@@ -1,7 +1,8 @@
 extends Control
 ## Custom-drawn editor chrome: top bar (with budget pill + popover), tool rail,
-## right panel (Project panel, or the Roads lane panel / draft panel while a
-## road is selected or drafted), map overlays (empty-state card, 50 m scale bar,
+## right panel (draft panel while a road draft is live, else the Roads lane
+## panel while a road is selected, else the Project panel), map overlays
+## (empty-state card, 50 m scale bar,
 ## north marker), timeline bar and status line. Nothing here holds game state:
 ## every value is read from `view` / `dump` (pushed by shell.gd from
 ## Dispatcher.view() and Dispatcher.cached_dump()) and every click, drag, wheel
@@ -179,8 +180,9 @@ func _handle_left_click(pos: Vector2) -> void:
 		if _tool_rect(i).has_point(pos):
 			Dispatcher.send("tool.set", {"tool": TOOLS[i]})
 			return
-	# Right panel: road / draft panel controls first (they live in the same
-	# columns the Project panel uses), then the Project panel's New project.
+	# Right panel: draft / road panel controls first (they live in the same
+	# columns the Project panel uses; draft wins over road), then the Project
+	# panel's New project (only when _panel_mode is "project").
 	var lv: Dictionary = _fresh_view()
 	var ld: Dictionary = Dispatcher.cached_dump()
 	var panel: Dictionary = _layout_panel(lv, ld)
@@ -390,7 +392,11 @@ func _input(event: InputEvent) -> void:
 		return
 
 	if key == KEY_ESCAPE or pkey == KEY_ESCAPE:
-		Dispatcher.send("select.clear", {})
+		var dump_now: Dictionary = Dispatcher.cached_dump()
+		if typeof(dump_now.get("road_draft", null)) == TYPE_DICTIONARY:
+			Dispatcher.send("road.cancel", {})
+		else:
+			Dispatcher.send("select.clear", {})
 		return
 
 	if key == KEY_ENTER or pkey == KEY_ENTER or key == KEY_KP_ENTER or pkey == KEY_KP_ENTER:
@@ -637,15 +643,18 @@ func _vec2_from(v) -> Vector2:
 # Road panel model (read-only views over the dump)
 # ===========================================================================
 
-# "road"    -> a road selection is active: Roads lane panel replaces Project.
-# "draft"   -> road_draft is non-null: placing-lane panel with Finish/Cancel.
+# Priority: draft > road > project.
+# "draft"   -> road_draft is a non-null dictionary (even when a road is
+#              selected): placing-lane panel with Finish/Cancel.
+# "road"    -> no live draft, and the selected road id exists in the dump:
+#              Roads lane panel replaces Project.
 # "project" -> P0.1 Project panel (pixel-identical to P0.1 when empty).
 func _panel_mode(v: Dictionary, dump_now: Dictionary) -> String:
+	if typeof(dump_now.get("road_draft", null)) == TYPE_DICTIONARY:
+		return "draft"
 	var rid: String = _selected_road_id(v)
 	if rid != "" and not _road_by_id(dump_now, rid).is_empty():
 		return "road"
-	if typeof(dump_now.get("road_draft", null)) == TYPE_DICTIONARY:
-		return "draft"
 	return "project"
 
 

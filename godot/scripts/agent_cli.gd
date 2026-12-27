@@ -437,7 +437,7 @@ func _run_input_selftest(out_path: String) -> Dictionary:
 		"actual": {"after_first": play_first, "after_second": play_second},
 	})
 
-	# 6. Escape clears selection via select.clear.
+	# 6. Escape with no draft clears selection via select.clear.
 	await _inject(_key_event(KEY_ESCAPE, true))
 	await _inject(_key_event(KEY_ESCAPE, false))
 	var v_esc: Dictionary = Dispatcher.view()
@@ -449,6 +449,24 @@ func _run_input_selftest(out_path: String) -> Dictionary:
 		"pass": esc_ok,
 		"expected": {"last_cmd": "select.clear", "selection": null},
 		"actual": {"last_cmd": esc_cmd, "selection": esc_sel},
+	})
+
+	# 6b. Escape with a live road draft cancels it via road.cancel.
+	var draft_a: Dictionary = Dispatcher.send("road.place", {"point": [10.0, 10.0]})
+	var draft_b: Dictionary = Dispatcher.send("road.place", {"point": [20.0, 10.0]})
+	var draft_ok: bool = bool(draft_a.get("ok", false)) and bool(draft_b.get("ok", false))
+	await _inject(_key_event(KEY_ESCAPE, true))
+	await _inject(_key_event(KEY_ESCAPE, false))
+	var v_ed: Dictionary = Dispatcher.view()
+	var d_ed: Dictionary = Dispatcher.cached_dump()
+	var ed_cmd: String = str(v_ed.get("last_cmd", ""))
+	var ed_draft = d_ed.get("road_draft", null)
+	var esc_draft_ok: bool = draft_ok and ed_cmd == "road.cancel" and ed_draft == null
+	checks.append({
+		"name": "esc_cancels_draft",
+		"pass": esc_draft_ok,
+		"expected": {"last_cmd": "road.cancel", "road_draft": null},
+		"actual": {"last_cmd": ed_cmd, "road_draft": ed_draft},
 	})
 
 	# Bonus: Up arrow pan with the current camera (chrome formula).
